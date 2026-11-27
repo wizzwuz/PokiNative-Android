@@ -35,6 +35,7 @@ GITHUB_REPO         = "" #@param {type:"string"}
 RELEASE_TAG         = "android-build" #@param {type:"string"}
 GITHUB_TOKEN        = "" #@param {type:"string"}
 
+import html
 import hashlib
 import json
 import os
@@ -55,6 +56,158 @@ if "--config" in sys.argv:
     _cfg_data = json.loads(Path(sys.argv[_cfg_idx + 1]).read_text(encoding="utf-8"))
     globals().update(_cfg_data)
 
+
+class BuildLayout:
+    STAGES = [
+        ("inputs", "1. Inputs & Storage", "Detect ROM, Update 4.0.0, prod.keys", 10),
+        ("host", "2. Host Tools & .NET 10", "System packages, Python libs & .NET SDK", 15),
+        ("ndk", "3. NDK & Native Deps", "Android NDK r27c, SDK & SDL3/zstd/vpx/opus", 20),
+        ("extract", "4. Extraction & Lifting", "ExeFS, RomFS merge, fonts & C lifting", 25),
+        ("compile", "5. Shaders & arm64 Build", "Compiling libmain.so & prebuilding shaders", 15),
+        ("package", "6. APK & Data Packaging", "Signing APK, assembling PokiNative-data.zip", 15),
+    ]
+
+    def __init__(self):
+        self.t0 = time.time()
+        self.active_stage = "inputs"
+        self.status = {k: "pending" for k, _, _, _ in self.STAGES}
+        self.status["inputs"] = "running"
+        self.subtask_text = "Starting PokiNative build environment..."
+        self.subtask_pct = 0.0
+        self.logs = []
+        self._last_render = 0.0
+        self._handle = None
+        self._is_colab = False
+        self._init_display()
+
+    def _init_display(self):
+        try:
+            from IPython.display import display, HTML
+            self._handle = display(HTML(self._generate_html()), display_id="pokinative_progress_dashboard")
+            self._is_colab = True
+        except Exception:
+            self._is_colab = False
+
+    def start_stage(self, key: str, desc: str = ""):
+        found = False
+        for k, title, _, _ in self.STAGES:
+            if k == key:
+                self.status[k] = "running"
+                self.active_stage = k
+                found = True
+            elif not found:
+                self.status[k] = "done"
+            else:
+                self.status[k] = "pending"
+        self.subtask_pct = 0.0
+        if desc:
+            self.subtask_text = desc
+        self.log(f"=== STAGE: {key.upper()} ({desc or ''}) ===")
+        self.update(force=True)
+
+    def subtask(self, text: str, pct: float = None):
+        self.subtask_text = text
+        if pct is not None:
+            self.subtask_pct = max(0.0, min(100.0, float(pct)))
+        self.update()
+
+    def log(self, line: str):
+        if not line:
+            return
+        clean = re.sub(r'\x1b\[[0-9;]*[mGKF]', '', line).rstrip()
+        if clean:
+            self.logs.append(clean)
+            if len(self.logs) > 30:
+                self.logs = self.logs[-30:]
+        if not self._is_colab:
+            print(clean, flush=True)
+        self.update()
+
+    def finish(self, success: bool = True, message: str = ""):
+        if success:
+            for k in self.status:
+                self.status[k] = "done"
+            self.subtask_text = message or "Build completed successfully!"
+            self.subtask_pct = 100.0
+        else:
+            self.status[self.active_stage] = "error"
+            self.subtask_text = message or f"Build failed at {self.active_stage}!"
+        self.update(force=True)
+
+    def update(self, force: bool = False):
+        now = time.time()
+        if not force and (now - self._last_render) < 0.2:
+            return
+        self._last_render = now
+        if self._is_colab and self._handle:
+            try:
+                from IPython.display import HTML
+                self._handle.update(HTML(self._generate_html()))
+            except Exception:
+                pass
+
+    def _generate_html(self) -> str:
+        elapsed = int(time.time() - self.t0)
+        elapsed_str = f"{elapsed // 60:02d}:{elapsed % 60:02d}"
+
+        accum = 0.0
+        for k, _, _, weight in self.STAGES:
+            st = self.status[k]
+            if st == "done":
+                accum += weight
+            elif st == "running":
+                accum += weight * (self.subtask_pct / 100.0)
+                break
+        total_pct = min(100.0, max(0.0, accum))
+
+        cards = []
+        for k, title, desc, _ in self.STAGES:
+            st = self.status[k]
+            if st == "done":
+                icon, bg, border, tc, badge = "✅", "#0d1912", "#238636", "#3fb950", '<span style="background:#238636;color:#fff;font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700;">DONE</span>'
+            elif st == "running":
+                icon, bg, border, tc, badge = "🔄", "#0c1929", "#1f6feb", "#58a6ff", '<span style="background:#1f6feb;color:#fff;font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700;">RUNNING</span>'
+            elif st == "error":
+                icon, bg, border, tc, badge = "❌", "#241215", "#da3633", "#f85149", '<span style="background:#da3633;color:#fff;font-size:10px;padding:2px 6px;border-radius:4px;font-weight:700;">FAILED</span>'
+            else:
+                icon, bg, border, tc, badge = "⏳", "#161b22", "#21262d", "#8b949e", '<span style="background:#21262d;color:#8b949e;font-size:10px;padding:2px 6px;border-radius:4px;">WAIT</span>'
+
+            card = f"""<div style="background:{bg};border:1px solid {border};border-radius:6px;padding:8px 10px;display:flex;justify-content:space-between;align-items:center;">
+  <div style="overflow:hidden;padding-right:8px;">
+    <div style="font-weight:600;font-size:12px;color:{tc};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{icon} {html.escape(title)}</div>
+    <div style="font-size:10px;color:#8b949e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{html.escape(desc)}</div>
+  </div>
+  <div>{badge}</div>
+</div>"""
+            cards.append(card)
+
+        log_slice = "\n".join(self.logs[-12:]) if self.logs else "Initializing PokiNative build..."
+        subtask_esc = html.escape(self.subtask_text)
+
+        return f"""<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0d1117;border:1px solid #30363d;border-radius:10px;padding:16px;max-width:820px;color:#c9d1d9;box-shadow:0 4px 12px rgba(0,0,0,0.5);">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+    <div style="font-size:16px;font-weight:700;color:#58a6ff;display:flex;align-items:center;gap:8px;">
+      <span style="font-size:20px;">🎮</span> PokiNative Android Builder
+    </div>
+    <div style="font-size:12px;color:#8b949e;background:#161b22;padding:4px 10px;border-radius:6px;border:1px solid #30363d;">
+      ⏱️ {elapsed_str} &nbsp;|&nbsp; 📊 {total_pct:.0f}%
+    </div>
+  </div>
+  <div style="background:#21262d;border-radius:6px;height:12px;overflow:hidden;margin-bottom:12px;position:relative;">
+    <div style="background:linear-gradient(90deg,#238636,#2ea043,#3fb950);height:100%;width:{total_pct:.1f}%;transition:width 0.2s ease;"></div>
+  </div>
+  <div style="background:#161b22;border-left:3px solid #58a6ff;padding:7px 12px;margin-bottom:12px;border-radius:4px;font-size:12px;color:#e6edf3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+    <span>⚡ {subtask_esc}</span>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px;margin-bottom:12px;">
+    {''.join(cards)}
+  </div>
+  <div style="background:#010409;border:1px solid #21262d;border-radius:6px;padding:8px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11px;color:#7ee787;max-height:160px;overflow-y:auto;white-space:pre-wrap;line-height:1.4;">{html.escape(log_slice)}</div>
+</div>"""
+
+
+layout = BuildLayout()
+
 TOOLS_DIR = Path("/content/poki_tools")
 NDK_VER   = "r27c"
 NDK_DIR   = TOOLS_DIR / f"android-ndk-{NDK_VER}"
@@ -69,13 +222,16 @@ API_LEVEL = 29
 
 
 def banner(msg: str) -> None:
-    print(f"\n{'=' * 72}\n  {msg}\n{'=' * 72}", flush=True)
+    layout.log(f"\n{'=' * 72}\n  {msg}\n{'=' * 72}")
 
 
-def run_cmd(cmd, cwd=None, env=None, check=True) -> int:
-    print("$ " + " ".join(str(c) for c in cmd), flush=True)
+def run_cmd(cmd, cwd=None, env=None, check=True, desc: str = "") -> int:
+    cmd_list = [str(c) for c in cmd]
+    if desc:
+        layout.subtask(desc)
+    layout.log("$ " + " ".join(cmd_list))
     p = subprocess.Popen(
-        [str(c) for c in cmd],
+        cmd_list,
         cwd=str(cwd) if cwd else None,
         env=env,
         stdout=subprocess.PIPE,
@@ -87,24 +243,51 @@ def run_cmd(cmd, cwd=None, env=None, check=True) -> int:
     lines = []
     assert p.stdout is not None
     for line in p.stdout:
-        print(line, end="", flush=True)
+        layout.log(line)
         lines.append(line)
     p.stdout.close()
     rc = p.wait()
     if check and rc != 0:
         tail = "".join(lines[-40:])
+        layout.finish(success=False, message=f"Command failed (exit {rc})")
         raise RuntimeError(f"Command failed (exit {rc}):\n{tail}")
     return rc
 
 
-def download(url: str, dst: Path) -> Path:
+def download(url: str, dst: Path, desc: str = "") -> Path:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.is_file() and dst.stat().st_size > 0:
+        layout.log(f"Cached: {dst.name} ({dst.stat().st_size / 2**20:.1f} MB)")
         return dst
-    print(f"Downloading {url} -> {dst.name}...", flush=True)
+    label = desc or dst.name
+    layout.subtask(f"Downloading {label}...")
+    layout.log(f"Downloading {url} -> {dst.name}...")
     tmp = dst.with_suffix(dst.suffix + ".part")
-    urllib.request.urlretrieve(url, tmp)
+    if tmp.exists():
+        tmp.unlink()
+    req = urllib.request.Request(url, headers={"User-Agent": "PokiNative-Colab/1.0"})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as f:
+        total = int(resp.headers.get("Content-Length", 0))
+        done = 0
+        t0 = time.time()
+        last_t = t0
+        while True:
+            chunk = resp.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            now = time.time()
+            if now - last_t >= 0.2:
+                speed = done / (now - t0 + 1e-6) / (1024 * 1024)
+                if total > 0:
+                    pct = (done / total) * 100.0
+                    layout.subtask(f"Downloading {label}: {done / 2**20:.1f}/{total / 2**20:.1f} MB ({pct:.1f}%) @ {speed:.1f} MB/s", pct=pct)
+                else:
+                    layout.subtask(f"Downloading {label}: {done / 2**20:.1f} MB @ {speed:.1f} MB/s")
+                last_t = now
     tmp.replace(dst)
+    layout.log(f"Downloaded {dst.name} ({dst.stat().st_size / 2**20:.1f} MB)")
     return dst
 
 
@@ -150,20 +333,23 @@ def find_all_files(specs: str, search_dirs):
 # ------------------------------------------------------------------------------
 # 1/6 Environment, Drive & Input Detection
 # ------------------------------------------------------------------------------
-banner("1/6 Checking Environment & Game Inputs")
+layout.start_stage("inputs", "Checking Drive & Game Inputs")
 
 if USE_DRIVE or any("/content/drive" in str(x) for x in (BASE_GAME, UPDATE_NSP, DLC_NSPS, KEYS_FILE, FIRMWARE_PATH, OUTPUT_DIR, CUSTOM_VK_DRIVER)):
     if not Path("/content/drive/MyDrive").exists():
-        print("Mounting Google Drive...", flush=True)
+        layout.subtask("Mounting Google Drive...")
         from google.colab import drive
         drive.mount("/content/drive")
 
 search_dirs = [Path("/content"), Path("/content/drive/MyDrive")]
 
+layout.subtask("Searching for Base Game (.xci or .nsp)...")
 base_file = find_file(BASE_GAME, search_dirs, exts=(".xci", ".nsp"))
 if not base_file or not base_file.is_file():
+    layout.finish(success=False, message="Base game (.xci or .nsp) not found!")
     raise FileNotFoundError(f"Base game (.xci or .nsp) not found. Check BASE_GAME={BASE_GAME!r}")
 
+layout.subtask("Searching for Update 4.0.0 NSP...")
 update_file = find_file(UPDATE_NSP, search_dirs)
 if not update_file:
     nsps = sorted(
@@ -174,10 +360,13 @@ if not update_file:
     if nsps:
         update_file = nsps[0].resolve()
 if not update_file or not update_file.is_file():
+    layout.finish(success=False, message="Update 4.0.0 NSP not found!")
     raise FileNotFoundError(f"Update 4.0.0 NSP not found. Check UPDATE_NSP={UPDATE_NSP!r}")
 
+layout.subtask("Searching for prod.keys...")
 keys_file = find_file(KEYS_FILE, search_dirs, exts=(".keys",))
 if not keys_file or not keys_file.is_file():
+    layout.finish(success=False, message="prod.keys not found!")
     raise FileNotFoundError(f"prod.keys not found. Check KEYS_FILE={KEYS_FILE!r}")
 
 dlc_files = find_all_files(DLC_NSPS, [base_file.parent, *search_dirs])
@@ -188,6 +377,7 @@ if fw_path:
     if fw_path.is_dir():
         fw_arg = fw_path
     elif fw_path.suffix.lower() == ".zip":
+        layout.subtask("Extracting firmware zip...")
         fw_ext = TOOLS_DIR / "firmware_extracted"
         shutil.rmtree(fw_ext, ignore_errors=True)
         fw_ext.mkdir(parents=True, exist_ok=True)
@@ -196,219 +386,231 @@ if fw_path:
         ncas = list(fw_ext.rglob("*.nca"))
         fw_arg = ncas[0].parent if ncas else fw_ext
 
-print(f"Base Game     : {base_file.name} ({base_file.stat().st_size / 2**30:.2f} GB)")
-print(f"Update NSP    : {update_file.name} ({update_file.stat().st_size / 2**30:.2f} GB)")
-print(f"DLC NSPs      : {[f.name for f in dlc_files]}")
-print(f"Keys          : {keys_file}")
-print(f"Firmware      : {fw_arg if fw_arg else 'None (using XCI update partition)'}")
+layout.log(f"Base Game     : {base_file.name} ({base_file.stat().st_size / 2**30:.2f} GB)")
+layout.log(f"Update NSP    : {update_file.name} ({update_file.stat().st_size / 2**30:.2f} GB)")
+layout.log(f"DLC NSPs      : {[f.name for f in dlc_files]}")
+layout.log(f"Keys          : {keys_file}")
+layout.log(f"Firmware      : {fw_arg if fw_arg else 'None (using XCI update partition)'}")
+layout.subtask(f"Verified {base_file.name} + {update_file.name}")
 
 # ------------------------------------------------------------------------------
 # 2/6 Repo & Colab System Packages
 # ------------------------------------------------------------------------------
-banner("2/6 Setting Up PokiNative & System Packages")
+layout.start_stage("host", "Setting up system packages & .NET SDK")
 
 repo = Path(REPO_DIR).resolve()
 if not (repo / ".git").exists():
-    run_cmd(["git", "clone", "--depth", "1", "--branch", REPO_BRANCH, REPO_URL, str(repo)])
+    run_cmd(["git", "clone", "--depth", "1", "--branch", REPO_BRANCH, REPO_URL, str(repo)], desc="Cloning PokiNative-Android...")
 elif REPO_URL:
-    run_cmd(["git", "-C", str(repo), "remote", "set-url", "origin", REPO_URL])
-    run_cmd(["git", "-C", str(repo), "fetch", "--depth", "1", "origin", REPO_BRANCH])
-    run_cmd(["git", "-C", str(repo), "reset", "--hard", f"origin/{REPO_BRANCH}"])
+    run_cmd(["git", "-C", str(repo), "remote", "set-url", "origin", REPO_URL], desc="Configuring git remote...")
+    run_cmd(["git", "-C", str(repo), "fetch", "--depth", "1", "origin", REPO_BRANCH], desc="Fetching updates...")
+    run_cmd(["git", "-C", str(repo), "reset", "--hard", f"origin/{REPO_BRANCH}"], desc="Resetting to branch head...")
 
 apt_pkgs = [
     "clang", "lld", "ninja-build", "cmake", "pkg-config",
     "openjdk-17-jdk-headless", "yasm", "nasm", "autoconf", "automake", "libtool", "unzip",
 ]
-run_cmd(["apt-get", "update", "-qq"])
-run_cmd(["apt-get", "install", "-y", "-qq", *apt_pkgs])
-
-py_pkgs = ["cryptography", "lz4", "numpy", "pillow", "pyooz"]
-run_cmd([sys.executable, "-m", "pip", "install", "-q", *py_pkgs])
-
-if PREBUILD_SHADERS and not shutil.which("dotnet"):
-    print("Installing .NET 10 SDK for shader translation...", flush=True)
-    install_sh = TOOLS_DIR / "dotnet-install.sh"
-    download("https://dot.net/v1/dotnet-install.sh", install_sh)
-    os.chmod(install_sh, 0o755)
-    run_cmd(["bash", str(install_sh), "--channel", "10.0", "--install-dir", str(TOOLS_DIR / "dotnet")])
-    os.environ["PATH"] = f"{TOOLS_DIR / 'dotnet'}:{os.environ['PATH']}"
-    os.environ["DOTNET_ROOT"] = str(TOOLS_DIR / "dotnet")
-
-# ------------------------------------------------------------------------------
-# 3/6 Android NDK, SDK & Arm64 Native Dependencies (Cached in /content/poki_tools)
-# ------------------------------------------------------------------------------
-banner("3/6 Preparing Android NDK, SDK & arm64-v8a Libraries")
-
-TOOLS_DIR.mkdir(parents=True, exist_ok=True)
-if not NDK_DIR.is_dir():
-    ndk_zip = download(
-        f"https://dl.google.com/android/repository/android-ndk-{NDK_VER}-linux.zip",
-        TOOLS_DIR / f"android-ndk-{NDK_VER}-linux.zip",
-    )
-    run_cmd(["unzip", "-q", str(ndk_zip), "-d", str(TOOLS_DIR)])
-    ndk_zip.unlink(missing_ok=True)
-
-if not list((SDK_DIR / "platforms").glob("android-*/android.jar")):
-    cmd_zip = download(
-        "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip",
-        TOOLS_DIR / "cmdline-tools.zip",
-    )
-    ct_tmp = TOOLS_DIR / "ct_tmp"
-    shutil.rmtree(ct_tmp, ignore_errors=True)
-    run_cmd(["unzip", "-q", str(cmd_zip), "-d", str(ct_tmp)])
-    (SDK_DIR / "cmdline-tools").mkdir(parents=True, exist_ok=True)
-    latest = SDK_DIR / "cmdline-tools" / "latest"
-    if latest.exists():
-        shutil.rmtree(latest)
-    shutil.move(str(ct_tmp / "cmdline-tools"), str(latest))
-    shutil.rmtree(ct_tmp, ignore_errors=True)
-    cmd_zip.unlink(missing_ok=True)
-    sdkman = latest / "bin" / "sdkmanager"
-    os.chmod(sdkman, 0o755)
-    p = subprocess.Popen(
-        [str(sdkman), f"--sdk_root={SDK_DIR}", "platform-tools", "platforms;android-35", "build-tools;35.0.0"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    out, _ = p.communicate("y\n" * 20)
-    print(out, flush=True)
-    if p.returncode:
-        raise RuntimeError(f"sdkmanager failed ({p.returncode})")
-
-toolchain_cmake = NDK_DIR / "build" / "cmake" / "android.toolchain.cmake"
-ndk_bin = NDK_DIR / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
-cc_arm64 = ndk_bin / f"aarch64-linux-android{API_LEVEL}-clang"
-ar_arm64 = ndk_bin / "llvm-ar"
-ranlib_arm64 = ndk_bin / "llvm-ranlib"
-
-DEPS_DIR.mkdir(parents=True, exist_ok=True)
-(DEPS_DIR / "include").mkdir(exist_ok=True)
-(DEPS_DIR / "lib").mkdir(exist_ok=True)
-
-# 3a. SDL3 (shared libSDL3.so + Java activity sources)
-if not (DEPS_DIR / "lib" / "libSDL3.so").is_file() or not (SDL3_SRC / "android-project").is_dir():
-    sdl_tgz = download(
-        f"https://github.com/libsdl-org/SDL/releases/download/release-{SDL3_VER}/SDL3-{SDL3_VER}.tar.gz",
-        TOOLS_DIR / f"SDL3-{SDL3_VER}.tar.gz",
-    )
-    if not SDL3_SRC.is_dir():
-        with tarfile.open(sdl_tgz, "r:gz") as tf:
-            tf.extractall(TOOLS_DIR)
-    sdl_bld = TOOLS_DIR / "sdl3_build"
-    shutil.rmtree(sdl_bld, ignore_errors=True)
-    run_cmd([
-        "cmake", "-S", str(SDL3_SRC), "-B", str(sdl_bld), "-G", "Ninja",
-        f"-DCMAKE_TOOLCHAIN_FILE={toolchain_cmake}",
-        "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{API_LEVEL}",
-        "-DCMAKE_BUILD_TYPE=Release", "-DSDL_SHARED=ON", "-DSDL_STATIC=OFF",
-        "-DSDL_TEST_LIBRARY=OFF", "-DSDL_TESTS=OFF",
-        f"-DCMAKE_INSTALL_PREFIX={DEPS_DIR}",
-    ])
-    run_cmd(["cmake", "--build", str(sdl_bld), "-j", str(os.cpu_count() or 4)])
-    run_cmd(["cmake", "--install", str(sdl_bld)])
-
-# 3b. zstd static
-if not (DEPS_DIR / "lib" / "libzstd.a").is_file():
-    z_tgz = download(
-        f"https://github.com/facebook/zstd/releases/download/v{ZSTD_VER}/zstd-{ZSTD_VER}.tar.gz",
-        TOOLS_DIR / f"zstd-{ZSTD_VER}.tar.gz",
-    )
-    z_src = TOOLS_DIR / f"zstd-{ZSTD_VER}"
-    if not z_src.is_dir():
-        with tarfile.open(z_tgz, "r:gz") as tf:
-            tf.extractall(TOOLS_DIR)
-    z_bld = TOOLS_DIR / "zstd_build"
-    shutil.rmtree(z_bld, ignore_errors=True)
-    run_cmd([
-        "cmake", "-S", str(z_src / "build" / "cmake"), "-B", str(z_bld), "-G", "Ninja",
-        f"-DCMAKE_TOOLCHAIN_FILE={toolchain_cmake}",
-        "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{API_LEVEL}",
-        "-DCMAKE_BUILD_TYPE=Release", "-DZSTD_BUILD_PROGRAMS=OFF",
-        "-DZSTD_BUILD_SHARED=OFF", "-DZSTD_BUILD_STATIC=ON", "-DZSTD_BUILD_TESTS=OFF",
-        f"-DCMAKE_INSTALL_PREFIX={DEPS_DIR}",
-    ])
-    run_cmd(["cmake", "--build", str(z_bld), "-j", str(os.cpu_count() or 4)])
-    run_cmd(["cmake", "--install", str(z_bld)])
-
-# 3c. opus static
-if not (DEPS_DIR / "lib" / "libopus.a").is_file():
-    o_tgz = download(
-        f"https://downloads.xiph.org/releases/opus/opus-{OPUS_VER}.tar.gz",
-        TOOLS_DIR / f"opus-{OPUS_VER}.tar.gz",
-    )
-    o_src = TOOLS_DIR / f"opus-{OPUS_VER}"
-    if not o_src.is_dir():
-        with tarfile.open(o_tgz, "r:gz") as tf:
-            tf.extractall(TOOLS_DIR)
-    o_bld = TOOLS_DIR / "opus_build"
-    shutil.rmtree(o_bld, ignore_errors=True)
-    run_cmd([
-        "cmake", "-S", str(o_src), "-B", str(o_bld), "-G", "Ninja",
-        f"-DCMAKE_TOOLCHAIN_FILE={toolchain_cmake}",
-        "-DANDROID_ABI=arm64-v8a", f"-DANDROID_PLATFORM=android-{API_LEVEL}",
-        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
-        "-DOPUS_BUILD_PROGRAMS=OFF", "-DOPUS_BUILD_TESTING=OFF",
-        f"-DCMAKE_INSTALL_PREFIX={DEPS_DIR}",
-    ])
-    run_cmd(["cmake", "--build", str(o_bld), "-j", str(os.cpu_count() or 4)])
-    run_cmd(["cmake", "--install", str(o_bld)])
-
-# 3d. libvpx static (VP9 movie decoder)
-if not (DEPS_DIR / "lib" / "libvpx.a").is_file():
-    v_tgz = download(
-        f"https://github.com/webmproject/libvpx/archive/refs/tags/v{VPX_VER}.tar.gz",
-        TOOLS_DIR / f"libvpx-{VPX_VER}.tar.gz",
-    )
-    v_src = TOOLS_DIR / f"libvpx-{VPX_VER}"
-    if not v_src.is_dir():
-        with tarfile.open(v_tgz, "r:gz") as tf:
-            tf.extractall(TOOLS_DIR)
-    v_bld = TOOLS_DIR / "vpx_build"
-    shutil.rmtree(v_bld, ignore_errors=True)
-    v_bld.mkdir(parents=True)
-    v_env = dict(os.environ, CC=str(cc_arm64), CXX=str(ndk_bin / f"aarch64-linux-android{API_LEVEL}-clang++"),
-                 AR=str(ar_arm64), RANLIB=str(ranlib_arm64), LD=str(cc_arm64), AS=str(cc_arm64),
-                 CFLAGS="-O2 -fPIC", CXXFLAGS="-O2 -fPIC")
-    run_cmd([
-        str(v_src / "configure"), "--target=arm64-android-gcc", f"--prefix={DEPS_DIR}",
-        "--disable-examples", "--disable-tools", "--disable-docs", "--disable-unit-tests",
-        "--enable-vp9", "--disable-vp8", "--disable-vp9-encoder", "--disable-vp8-encoder",
-        "--enable-pic", "--disable-shared", "--enable-static",
-    ], cwd=v_bld, env=v_env)
-    run_cmd(["make", f"-j{os.cpu_count() or 4}"], cwd=v_bld, env=v_env)
-    run_cmd(["make", "install"], cwd=v_bld, env=v_env)
-
-# ------------------------------------------------------------------------------
-# 4/6 Extract Game, Lift to C, Build arm64-v8a libmain.so & Shaders
-# ------------------------------------------------------------------------------
-banner("4/6 Extracting Game & Building arm64-v8a Native Core")
+run_cmd(["apt-get", "update", "-qq"], desc="Updating apt package database...")
+run_cmd(["apt-get", "install", "-y", "-qq", *apt_pkgs], desc="Installing C++ build tools...")
 
 py = sys.executable
-env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+pip_pkgs = ["pycryptodome", "zstandard", "pillow"]
+run_cmd([py, "-m", "pip", "install", "-q", *pip_pkgs], desc="Installing Python cryptography & compression libs...")
 
-if not (repo / "toolchain" / "hactool" / "hactool").is_file():
-    run_cmd([py, "tools/build_hactool.py"], cwd=repo, env=env)
+DOTNET_DIR = TOOLS_DIR / "dotnet"
+dotnet_bin = DOTNET_DIR / "dotnet"
+if not dotnet_bin.is_file():
+    dotnet_tar = download("https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.100-preview.1.25120.13/dotnet-sdk-10.0.100-preview.1.25120.13-linux-x64.tar.gz",
+                          TOOLS_DIR / "dotnet10.tar.gz", desc=".NET 10 SDK")
+    DOTNET_DIR.mkdir(parents=True, exist_ok=True)
+    layout.subtask("Extracting .NET 10 SDK...")
+    with tarfile.open(dotnet_tar, "r:gz") as tar:
+        tar.extractall(DOTNET_DIR)
+layout.subtask("Host system packages and .NET 10 SDK ready")
 
-q = lambda p: json.dumps(str(p.resolve()), ensure_ascii=False)
-dlc_toml = ", ".join(q(d) for d in dlc_files)
-(repo / "config.local.toml").write_text(
-    f"# Generated by colab_build.py\n[game]\nbase = {q(base_file)}\nupdate = {q(update_file)}\ndlc = [{dlc_toml}]\n\n"
-    f"[keys]\nprod = {q(keys_file)}\n",
-    encoding="utf-8",
-)
+# ------------------------------------------------------------------------------
+# 3/6 Android NDK r27c, Command-Line Tools & Dependencies
+# ------------------------------------------------------------------------------
+layout.start_stage("ndk", "Downloading Android NDK r27c & Native Libs")
 
-run_cmd([py, "tools/extract.py"], cwd=repo, env=env)
+if not NDK_DIR.is_dir():
+    ndk_zip = download(f"https://dl.google.com/android/repository/android-ndk-{NDK_VER}-linux.zip",
+                       TOOLS_DIR / f"android-ndk-{NDK_VER}-linux.zip", desc=f"Android NDK {NDK_VER}")
+    layout.subtask(f"Unpacking Android NDK {NDK_VER} (1.1 GB)...")
+    run_cmd(["unzip", "-q", "-o", str(ndk_zip), "-d", str(TOOLS_DIR)], desc=f"Extracting NDK {NDK_VER}...")
+
+if not (SDK_DIR / "cmdline-tools" / "latest" / "bin" / "sdkmanager").is_file():
+    tools_zip = download("https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip",
+                         TOOLS_DIR / "cmdline-tools.zip", desc="Android Command-Line Tools")
+    clt_dir = TOOLS_DIR / "clt"
+    shutil.rmtree(clt_dir, ignore_errors=True)
+    clt_dir.mkdir(parents=True, exist_ok=True)
+    layout.subtask("Unpacking command-line tools...")
+    run_cmd(["unzip", "-q", "-o", str(tools_zip), "-d", str(clt_dir)], desc="Extracting cmdline-tools...")
+    latest = SDK_DIR / "cmdline-tools" / "latest"
+    latest.parent.mkdir(parents=True, exist_ok=True)
+    if latest.exists():
+        shutil.rmtree(latest)
+    shutil.move(str(clt_dir / "cmdline-tools"), str(latest))
+
+sdkmanager = SDK_DIR / "cmdline-tools" / "latest" / "bin" / "sdkmanager"
+sdkmanager.chmod(0o755)
+
+layout.subtask("Accepting Android SDK licenses...")
+accept_proc = subprocess.Popen([str(sdkmanager), f"--sdk_root={SDK_DIR}", "--licenses"],
+                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+accept_proc.communicate(input="y\n" * 20)
+
+if not (SDK_DIR / "platforms" / f"android-{API_LEVEL}").is_dir() or not (SDK_DIR / "build-tools" / "34.0.0").is_dir():
+    run_cmd([str(sdkmanager), f"--sdk_root={SDK_DIR}", f"platforms;android-{API_LEVEL}", "build-tools;34.0.0"],
+            desc="Downloading Android platform & build-tools...")
+
+tc_bin = NDK_DIR / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
+cc = tc_bin / f"aarch64-linux-android{API_LEVEL}-clang"
+cxx = tc_bin / f"aarch64-linux-android{API_LEVEL}-clang++"
+ar = tc_bin / "llvm-ar"
+ranlib = tc_bin / "llvm-ranlib"
+
+prefix = DEPS_DIR
+prefix.mkdir(parents=True, exist_ok=True)
+
+# 1) SDL3
+if not (prefix / "lib" / "libSDL3.so").is_file():
+    sdl3_tar = download(f"https://github.com/libsdl-org/SDL/releases/download/release-{SDL3_VER}/SDL3-{SDL3_VER}.tar.gz",
+                        TOOLS_DIR / f"SDL3-{SDL3_VER}.tar.gz", desc=f"SDL3 {SDL3_VER}")
+    if not SDL3_SRC.is_dir():
+        layout.subtask("Unpacking SDL3 source...")
+        with tarfile.open(sdl3_tar, "r:gz") as tar:
+            tar.extractall(TOOLS_DIR)
+    sdl_bld = SDL3_SRC / "build-android"
+    sdl_bld.mkdir(parents=True, exist_ok=True)
+    run_cmd([
+        "cmake", "-S", str(SDL3_SRC), "-B", str(sdl_bld), "-GNinja",
+        f"-DCMAKE_TOOLCHAIN_FILE={NDK_DIR}/build/cmake/android.toolchain.cmake",
+        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_PLATFORM=android-{API_LEVEL}",
+        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        "-DSDL_STATIC=OFF", "-DSDL_SHARED=ON", "-DSDL_TEST_LIBRARY=OFF",
+    ], cwd=sdl_bld, desc="Configuring SDL3...")
+    run_cmd(["cmake", "--build", str(sdl_bld), "--target", "install", "-j", str(os.cpu_count() or 4)],
+            cwd=sdl_bld, desc="Compiling arm64 SDL3...")
+
+# 2) zstd
+if not (prefix / "lib" / "libzstd.a").is_file():
+    zstd_tar = download(f"https://github.com/facebook/zstd/releases/download/v{ZSTD_VER}/zstd-{ZSTD_VER}.tar.gz",
+                        TOOLS_DIR / f"zstd-{ZSTD_VER}.tar.gz", desc=f"zstd {ZSTD_VER}")
+    zstd_src = TOOLS_DIR / f"zstd-{ZSTD_VER}"
+    if not zstd_src.is_dir():
+        layout.subtask("Unpacking zstd source...")
+        with tarfile.open(zstd_tar, "r:gz") as tar:
+            tar.extractall(TOOLS_DIR)
+    zstd_bld = zstd_src / "build" / "cmake" / "bld-android"
+    zstd_bld.mkdir(parents=True, exist_ok=True)
+    run_cmd([
+        "cmake", "-S", str(zstd_src / "build" / "cmake"), "-B", str(zstd_bld), "-GNinja",
+        f"-DCMAKE_TOOLCHAIN_FILE={NDK_DIR}/build/cmake/android.toolchain.cmake",
+        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_PLATFORM=android-{API_LEVEL}",
+        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        "-DZSTD_BUILD_PROGRAMS=OFF", "-DZSTD_BUILD_SHARED=OFF", "-DZSTD_BUILD_STATIC=ON",
+    ], cwd=zstd_bld, desc="Configuring zstd...")
+    run_cmd(["cmake", "--build", str(zstd_bld), "--target", "install", "-j", str(os.cpu_count() or 4)],
+            cwd=zstd_bld, desc="Compiling arm64 zstd...")
+
+# 3) opus
+if not (prefix / "lib" / "libopus.a").is_file():
+    opus_tar = download(f"https://downloads.xiph.org/releases/opus/opus-{OPUS_VER}.tar.gz",
+                        TOOLS_DIR / f"opus-{OPUS_VER}.tar.gz", desc=f"opus {OPUS_VER}")
+    opus_src = TOOLS_DIR / f"opus-{OPUS_VER}"
+    if not opus_src.is_dir():
+        layout.subtask("Unpacking opus source...")
+        with tarfile.open(opus_tar, "r:gz") as tar:
+            tar.extractall(TOOLS_DIR)
+    opus_bld = opus_src / "bld-android"
+    opus_bld.mkdir(parents=True, exist_ok=True)
+    run_cmd([
+        "cmake", "-S", str(opus_src), "-B", str(opus_bld), "-GNinja",
+        f"-DCMAKE_TOOLCHAIN_FILE={NDK_DIR}/build/cmake/android.toolchain.cmake",
+        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_PLATFORM=android-{API_LEVEL}",
+        f"-DCMAKE_INSTALL_PREFIX={prefix}",
+        "-DBUILD_SHARED_LIBS=OFF",
+    ], cwd=opus_bld, desc="Configuring opus...")
+    run_cmd(["cmake", "--build", str(opus_bld), "--target", "install", "-j", str(os.cpu_count() or 4)],
+            cwd=opus_bld, desc="Compiling arm64 opus...")
+
+# 4) libvpx
+if not (prefix / "lib" / "libvpx.a").is_file():
+    vpx_tar = download(f"https://github.com/webmproject/libvpx/archive/refs/tags/v{VPX_VER}.tar.gz",
+                       TOOLS_DIR / f"libvpx-{VPX_VER}.tar.gz", desc=f"libvpx {VPX_VER}")
+    vpx_src = TOOLS_DIR / f"libvpx-{VPX_VER}"
+    if not vpx_src.is_dir():
+        layout.subtask("Unpacking libvpx source...")
+        with tarfile.open(vpx_tar, "r:gz") as tar:
+            tar.extractall(TOOLS_DIR)
+    vpx_bld = vpx_src / "bld-android"
+    vpx_bld.mkdir(parents=True, exist_ok=True)
+    vpx_env = os.environ.copy()
+    vpx_env["CC"] = str(cc)
+    vpx_env["CXX"] = str(cxx)
+    vpx_env["AR"] = str(ar)
+    vpx_env["RANLIB"] = str(ranlib)
+    vpx_env["AS"] = str(tc_bin / "llvm-as")
+    run_cmd([
+        str(vpx_src / "configure"),
+        f"--prefix={prefix}",
+        "--target=arm64-android-gcc",
+        "--disable-examples", "--disable-unit-tests", "--disable-docs",
+        "--enable-static", "--disable-shared", "--enable-pic",
+    ], cwd=vpx_bld, env=vpx_env, desc="Configuring libvpx...")
+    run_cmd(["make", "-j", str(os.cpu_count() or 4)], cwd=vpx_bld, env=vpx_env, desc="Compiling arm64 libvpx...")
+    run_cmd(["make", "install"], cwd=vpx_bld, env=vpx_env, desc="Installing libvpx...")
+
+layout.subtask("All native dependencies compiled successfully")
+
+# ------------------------------------------------------------------------------
+# 4/6 Game Extraction & Recompilation
+# ------------------------------------------------------------------------------
+layout.start_stage("extract", "Extracting ExeFS/RomFS & C Lifting")
+
+config_toml = repo / "config.local.toml"
+dlc_toml = "[" + ", ".join(f'"{p.resolve()}"' for p in dlc_files) + "]"
+toml_content = f"""[game]
+base = "{base_file.resolve()}"
+update = "{update_file.resolve()}"
+dlc = {dlc_toml}
+
+[keys]
+prod = "{keys_file.resolve()}"
+"""
+config_toml.write_text(toml_content, encoding="utf-8")
+layout.log(f"Wrote config.local.toml:\n{toml_content}")
+
+env = os.environ.copy()
+env["PATH"] = f"{DOTNET_DIR}:{env.get('PATH', '')}"
+env["DOTNET_ROOT"] = str(DOTNET_DIR)
+env["ANDROID_NDK_ROOT"] = str(NDK_DIR)
+
+run_cmd([py, "tools/check_env.py"], cwd=repo, env=env, desc="Verifying extraction tools...")
+run_cmd([py, "tools/extract.py"], cwd=repo, env=env, desc="Extracting Program NCA & ExeFS...")
+
 fonts_cmd = [py, "tools/extract_fonts.py"] + (["--firmware", str(fw_arg)] if fw_arg else [])
-run_cmd(fonts_cmd, cwd=repo, env=env)
-run_cmd([py, "tools/extract_romfs.py"], cwd=repo, env=env)
-run_cmd([py, "tools/extract_dlc.py"], cwd=repo, env=env)
+run_cmd(fonts_cmd, cwd=repo, env=env, desc="Extracting shared system fonts...")
+run_cmd([py, "tools/extract_romfs.py"], cwd=repo, env=env, desc="Merging Base + Update 4.0.0 RomFS (this takes a few minutes)...")
+run_cmd([py, "tools/extract_dlc.py"], cwd=repo, env=env, desc="Extracting DLC RomFS...")
 
 ui_dst = repo / "game" / "ui_patch.txt"
 if not ui_dst.is_file():
     shutil.copy2(repo / "tools" / "data" / "ui_patch_violet_4.0.0.txt", ui_dst)
 
-run_cmd([py, "tools/fps_patches.py"], cwd=repo, env=env)
-run_cmd([py, "tools/sv_host_targets.py"], cwd=repo, env=env)
-run_cmd([py, "tools/lift.py", "--patches", "build/sv_host_targets.txt", "--gen-only"], cwd=repo, env=env)
+run_cmd([py, "tools/fps_patches.py"], cwd=repo, env=env, desc="Applying FPS & physics patches...")
+run_cmd([py, "tools/sv_host_targets.py"], cwd=repo, env=env, desc="Configuring render targets...")
+run_cmd([py, "tools/lift.py", "--patches", "build/sv_host_targets.txt", "--gen-only"], cwd=repo, env=env, desc="Lifting Switch AArch64 code to C...")
+
+# ------------------------------------------------------------------------------
+# 5/6 Compiling Native Binary & Prebuilding Shaders
+# ------------------------------------------------------------------------------
+layout.start_stage("compile", "Compiling libmain.so & prebuilding shaders")
 
 android_out = repo / "build" / "android"
 jobs = os.cpu_count() or 4
@@ -419,14 +621,13 @@ run_cmd([
     "--android-deps", str(DEPS_DIR),
     "--out", str(android_out),
     "--jobs", str(jobs),
-], cwd=repo, env=env)
+], cwd=repo, env=env, desc="Compiling libmain.so via Clang...")
 
 extra_sos = []
 shader_cache_dir = android_out / "shader-cache"
 xlate_id_val = ""
 if PREBUILD_SHADERS:
-    banner("4b/6 Pre-translating Shaders for Zero-Stutter Mobile Play")
-    run_cmd([py, "tools/build_xlate.py"], cwd=repo, env=env)
+    run_cmd([py, "tools/build_xlate.py"], cwd=repo, env=env, desc="Building host shader translator...")
     xlate_host = repo / "build" / "xlate" / "totk_xlate"
     xlate_id_val = (repo / "build" / "xlate" / "totk_xlate.id").read_text(encoding="ascii").strip()
     sh_cmd = [
@@ -438,21 +639,20 @@ if PREBUILD_SHADERS:
     ]
     if SOFTFLOAT64_SHADERS:
         sh_cmd.append("--softfloat64")
-    run_cmd(sh_cmd, cwd=repo, env=env)
-    # Best-effort native on-device translator for any unseeded dynamic shader variant
+    run_cmd(sh_cmd, cwd=repo, env=env, desc="Translating Switch BNSH shaders to Vulkan SPIR-V...")
     try:
         android_xlate_dir = repo / "build" / "xlate-android"
         run_cmd([py, "tools/build_xlate.py", "--android-ndk", str(NDK_DIR), "--android-api", str(API_LEVEL),
-                 "--out", str(android_xlate_dir)], cwd=repo, env=env)
+                 "--out", str(android_xlate_dir)], cwd=repo, env=env, desc="Building on-device libtotk_xlate.so...")
         if (android_xlate_dir / "libtotk_xlate.so").is_file():
             extra_sos.append(android_xlate_dir / "libtotk_xlate.so")
     except Exception as exc:
-        print(f"note: on-device libtotk_xlate.so skipped ({exc}); using pre-translated shader-cache.pack", flush=True)
+        layout.log(f"note: on-device libtotk_xlate.so skipped ({exc}); using pre-translated shader-cache.pack")
 
 # ------------------------------------------------------------------------------
-# 5/6 Packaging APK & Data Pack
+# 6/6 Packaging APK & Data Pack
 # ------------------------------------------------------------------------------
-banner("5/6 Building Signed APK & Data Pack")
+layout.start_stage("package", "Packaging Signed APK & PokiNative-data.zip")
 
 out_dir = Path(OUTPUT_DIR).expanduser().resolve()
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -477,7 +677,7 @@ apk_cmd = [
 ]
 for so in extra_sos:
     apk_cmd += ["--extra-so", str(so)]
-run_cmd(apk_cmd, cwd=repo, env=env)
+run_cmd(apk_cmd, cwd=repo, env=env, desc="Creating and signing PokiNative.apk...")
 
 # Generate karpur.ini & env.txt from Colab form options
 ini_lines = [
@@ -519,7 +719,7 @@ if driver_file and driver_file.is_file():
 env_text = "\n".join(env_lines) + "\n"
 
 # Package Data Zip (ZIP_STORED for fast extraction on Android)
-print(f"Writing {data_zip} (ZIP_STORED)...", flush=True)
+layout.subtask(f"Writing {data_zip.name} (ZIP_STORED)...")
 with zipfile.ZipFile(data_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
     def add_tree(src_dir: Path, arc_prefix: str):
         if not src_dir.is_dir():
@@ -540,11 +740,8 @@ with zipfile.ZipFile(data_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=T
     zf.writestr("karpur.ini", ini_text)
     zf.writestr("env.txt", env_text)
 
-# ------------------------------------------------------------------------------
-# 6/6 Optional GitHub Release Upload & Install Guide
-# ------------------------------------------------------------------------------
 if EXPORT_TO_RELEASE and GITHUB_TOKEN.strip() and GITHUB_REPO.strip():
-    banner("6/6 Uploading APK to GitHub Release")
+    layout.subtask("Uploading APK to GitHub Release...")
     def _gh(url, method="GET", data=None, ctype="application/json"):
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Authorization", f"token {GITHUB_TOKEN.strip()}")
@@ -571,7 +768,9 @@ if EXPORT_TO_RELEASE and GITHUB_TOKEN.strip() and GITHUB_REPO.strip():
             _gh(f"{api}/releases/assets/{a['id']}", "DELETE", ctype=None)
     up_url = rel["upload_url"].split("{", 1)[0] + "?" + urllib.parse.urlencode({"name": apk_path.name})
     uploaded = _gh(up_url, "POST", apk_path.read_bytes(), ctype="application/vnd.android.application")
-    print(f"Release APK URL  : {uploaded['browser_download_url']}", flush=True)
+    layout.log(f"Release APK URL: {uploaded.get('browser_download_url', '')}")
+
+layout.finish(success=True, message=f"Built {apk_path.name} & {data_zip.name} successfully!")
 
 banner("DONE! Android Install Instructions")
 print(f"""
