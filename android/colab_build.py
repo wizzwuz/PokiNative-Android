@@ -436,13 +436,18 @@ run_cmd([py, "-m", "pip", "install", "-q", *pip_pkgs], desc="Installing Python c
 
 DOTNET_DIR = TOOLS_DIR / "dotnet"
 dotnet_bin = DOTNET_DIR / "dotnet"
-if not dotnet_bin.is_file():
-    dotnet_tar = download("https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.100-preview.1.25120.13/dotnet-sdk-10.0.100-preview.1.25120.13-linux-x64.tar.gz",
-                          TOOLS_DIR / "dotnet10.tar.gz", desc=".NET 10 SDK")
+dotnet_ver_ok = False
+if dotnet_bin.is_file():
+    try:
+        vout = subprocess.check_output([str(dotnet_bin), "--version"], text=True).strip()
+        dotnet_ver_ok = vout.startswith("10.0.") and "preview.1" not in vout
+    except Exception:
+        dotnet_ver_ok = False
+if not dotnet_ver_ok:
+    installer = download("https://dot.net/v1/dotnet-install.sh", TOOLS_DIR / "dotnet-install.sh", desc=".NET 10 installer")
+    installer.chmod(0o755)
     DOTNET_DIR.mkdir(parents=True, exist_ok=True)
-    layout.subtask("Extracting .NET 10 SDK...")
-    with tarfile.open(dotnet_tar, "r:gz") as tar:
-        tar.extractall(DOTNET_DIR)
+    run_cmd(["bash", str(installer), "--channel", "10.0", "--install-dir", str(DOTNET_DIR)], desc="Installing .NET 10 SDK...")
 layout.subtask("Host system packages and .NET 10 SDK ready")
 
 # ------------------------------------------------------------------------------

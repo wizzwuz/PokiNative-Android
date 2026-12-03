@@ -24,7 +24,7 @@ jobs:
         with:
           path: |
             /tmp/poki_tools
-          key: android-deps-r27c-v1
+          key: android-deps-r27c-dotnet10-v2
 
       - name: Setup NDK, SDK, .NET and native deps
         run: |
@@ -48,11 +48,11 @@ jobs:
               tmp.replace(dst)
               return dst
 
-          if not (DOTNET / "dotnet").is_file():
-              tz = dl("https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.100-preview.1.25120.13/dotnet-sdk-10.0.100-preview.1.25120.13-linux-x64.tar.gz", T / "dotnet10.tar.gz")
+          if not (DOTNET / "dotnet").is_file() or "preview.1" in subprocess.run([str(DOTNET / "dotnet"), "--version"], capture_output=True, text=True).stdout:
+              inst = dl("https://dot.net/v1/dotnet-install.sh", T / "dotnet-install.sh")
+              inst.chmod(0o755)
               DOTNET.mkdir(parents=True, exist_ok=True)
-              with tarfile.open(tz, "r:gz") as tar:
-                  tar.extractall(DOTNET)
+              subprocess.run(["bash", str(inst), "--channel", "10.0", "--install-dir", str(DOTNET)], check=True)
 
           if not (NDK / "build" / "cmake" / "android.toolchain.cmake").is_file():
               nz = dl("https://dl.google.com/android/repository/android-ndk-r27c-linux.zip", T / "ndk.zip")
