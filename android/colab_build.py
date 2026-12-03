@@ -95,6 +95,10 @@ class BuildLayout:
 
     def _init_display(self):
         try:
+            from IPython import get_ipython
+            if get_ipython() is None:
+                self._is_colab = False
+                return
             from IPython.display import display, HTML
             self._handle = display(HTML(self._generate_html()), display_id="pokinative_progress_dashboard")
             self._is_colab = True
