@@ -12,6 +12,7 @@
 #include "vk_dlaa.h"
 #include "vk_fsr2.h"
 #include "vk_slfg.h"
+#include "vk_lsfg.h"
 #include "platform/platform.h"
 
 static VkCtx g_vk;
@@ -314,6 +315,9 @@ static int create_device(void) {
     if (!c->fault.deviceFault) g_vk.has_device_fault = 0;   // vkGetDeviceFaultInfoEXT needs the feature, not just the extension
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
+    g_vk.has_float16 = c->f12.shaderFloat16;
+    g_vk.has_storage_ext = h->shaderStorageImageExtendedFormats;
+    g_vk.has_storage_write_no_fmt = h->shaderStorageImageWriteWithoutFormat;
     {
         const char *e = cfg_get("TOTK_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;
@@ -459,6 +463,7 @@ static void destroy_all(void) {
     if (g_vk.timeline) vkDestroySemaphore(g_vk.device, g_vk.timeline, NULL);
     vk_headroom_stop();
     if (g_vk.device) vk_fsr2_destroy(g_vk.device);
+    if (g_vk.device) vk_lsfg_shutdown();
     if (g_vk.device) vk_dlaa_shutdown(g_vk.device);   // before the device goes: NGX keeps CUDA state on it
     if (g_vk.vma) vmaDestroyAllocator(g_vk.vma);
     slfg_shutdown();   // Streamline before the device and instance go

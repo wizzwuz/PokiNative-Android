@@ -19,6 +19,7 @@
 
 extern "C" int vk_taa_describe(char *buf, size_t cap);   // vk_taa.c: the overlay's words for DLAA / DLSS
 #include "../vk_slfg.h"
+#include "../vk_lsfg.h"
 #include "imgui.h"
 #include "imgui_internal.h"   // SetFocusID, NavCursorVisible
 #include "backends/imgui_impl_vulkan.h"
@@ -41,6 +42,7 @@ extern "C" {
 #include "input.h"
 #include "input_map.h"
 #ifdef __ANDROID__
+#include "android_bridge.h"
 #include "input_sdl.h"
 #endif
 #include "perfmon.h"
@@ -115,7 +117,11 @@ extern "C" void menu_open_controls(void);
 extern "C" void menu_toggle(void) {
     if (g_failed_flag() || menu_text_entry_active()) return;
     static int lock = -1;
+#ifdef __ANDROID__
+    if (lock < 0) lock = rt_knob("MENU_LOCK", "0");
+#else
     if (lock < 0) lock = rt_knob("MENU_LOCK", "1");
+#endif
     if (lock) g_locked.store(1);
     if (g_locked.load() && !menu_is_open()) { menu_open_controls(); return; }
     change_open(-1);
@@ -739,6 +745,79 @@ static void rows_color(void) {
     }
 }
 
+#ifdef __ANDROID__
+static void and_heading(const char *title) {
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.93f, 0.76f, 0.33f, 1.0f), "%s", title);
+    ImGui::Separator();
+}
+
+static bool and_toggle(const char *label, const char *key, const char *def = "0") {
+    const char *cur = cfg_get(key);
+    bool v = (cur && *cur) ? (strcmp(cur, "0") != 0) : (strcmp(def, "0") != 0);
+    if (ImGui::Checkbox(label, &v)) {
+        cfg_set(key, v ? "1" : "0");
+        opt_save_soon();
+        return true;
+    }
+    return false;
+}
+
+static void and_choice(const char *label, const char *key, const char *const *vals, const char *const *names, int n) {
+    const char *cur = cfg_value(key);
+    int idx = 0;
+    for (int i = 0; i < n; i++) {
+        if (!strcasecmp(cur, vals[i])) { idx = i; break; }
+    }
+    char btn[128];
+    snprintf(btn, sizeof btn, "%s: %s##%s", label, names[idx], key);
+    if (ImGui::Button(btn, ImVec2(-1.0f, 0.0f))) {
+        idx = (idx + 1) % n;
+        cfg_set(key, vals[idx]);
+        opt_save_soon();
+    }
+}
+
+static void and_slider_int(const char *label, const char *key, int lo, int hi, int step, int def, const char *fmt) {
+    const char *cur = cfg_get(key);
+    int v = (cur && *cur) ? atoi(cur) : def;
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    if (ImGui::SliderInt(label, &v, lo, hi, fmt)) {
+        v = lo + ((v - lo + step / 2) / step) * step;
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        char buf[32];
+        snprintf(buf, sizeof buf, "%d", v);
+        cfg_set(key, buf);
+        opt_save_soon();
+    }
+}
+
+static bool and_row_has(const char *token) {
+    const char *rows = cfg_get("TOTK_PERF_ROWS");
+    if (!rows || !*rows) return true;
+    return strstr(rows, token) != nullptr;
+}
+
+static void and_row_toggle(const char *label, const char *token) {
+    bool on = and_row_has(token);
+    if (ImGui::Checkbox(label, &on)) {
+        static const char *const all_tokens[] = {"fps", "soc", "bat", "drv", "graph"};
+        char out[128] = "";
+        for (const char *tk : all_tokens) {
+            bool keep = !strcmp(tk, token) ? on : and_row_has(tk);
+            if (keep) {
+                if (out[0]) strcat(out, ",");
+                strcat(out, tk);
+            }
+        }
+        cfg_set("TOTK_PERF_ROWS", out[0] ? out : "none");
+        opt_save_soon();
+    }
+}
+#endif
+
 static void tab_screen(float scale) {
     opt_begin("##screen", scale);
     opt_toggle("TOTK_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
@@ -762,6 +841,42 @@ static void tab_screen(float scale) {
     static const UiTextId aspect[] = {UI_MENU_ASPECT_FIT, UI_MENU_ASPECT_STRETCH};
     opt_choice("TOTK_ASPECT", UI_MENU_ASPECT, aspect, 2, UI_MENU_ASPECT_DESC);
     rows_color();
+#ifdef __ANDROID__
+    and_heading("Lossless Scaling (Frame Gen)");
+    if (vk_lsfg_available()) {
+        and_toggle("Frame Generation (LSFG 2x)", "TOTK_FRAMEGEN", "0");
+    } else {
+        ImGui::TextDisabled("Frame Gen: No Lossless.dll found");
+    }
+    {
+        static const char *const vals[] = {"60", "0"};
+        static const char *const names[] = {"60 FPS", "No limit (2x)"};
+        and_choice("FG Target", "TOTK_FRAMEGEN_TARGET", vals, names, 2);
+    }
+    if (ImGui::Button("Import Lossless.dll...", ImVec2(-1.0f, 0.0f))) {
+        android_open_lossless_picker();
+    }
+    and_heading("HUD Counter & Style");
+    and_row_toggle("Show FPS", "fps");
+    and_row_toggle("Show SoC Temp", "soc");
+    and_row_toggle("Show Battery", "bat");
+    and_row_toggle("Show Driver / FG", "drv");
+    and_row_toggle("Show Frame Graph", "graph");
+    {
+        static const char *const pv[] = {"tl", "tr", "bl", "br"};
+        static const char *const pn[] = {"Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right"};
+        and_choice("HUD Position", "TOTK_PERF_POS", pv, pn, 4);
+        static const char *const cv[] = {"white", "yellow", "green", "cyan", "magenta"};
+        static const char *const cn[] = {"White", "Yellow", "Green", "Cyan", "Magenta"};
+        and_choice("HUD Color", "TOTK_PERF_COLOR", cv, cn, 5);
+        static const char *const ov[] = {"box", "none", "thin", "medium", "thick"};
+        static const char *const on[] = {"Box", "None", "Thin", "Medium", "Thick"};
+        and_choice("HUD Outline", "TOTK_PERF_OUTLINE", ov, on, 5);
+        static const char *const sv[] = {"small", "normal", "large", "xl"};
+        static const char *const sn[] = {"Small", "Normal", "Large", "Extra Large"};
+        and_choice("HUD Size", "TOTK_PERF_SIZE", sv, sn, 4);
+    }
+#endif
     opt_end();
 }
 
@@ -772,12 +887,25 @@ static void tab_game(float scale) {
     static const UiTextId mode[] = {UI_MENU_MODE_DOCKED, UI_MENU_MODE_HANDHELD};
     opt_choice("TOTK_OPERATION_MODE", UI_MENU_OPERATION_MODE, mode, 2, UI_MENU_OPERATION_MODE_DESC);
     opt_toggle("TOTK_ASSUME_FOCUS", UI_MENU_ASSUME_FOCUS, UI_MENU_ASSUME_FOCUS_DESC);
+#ifdef __ANDROID__
+    and_heading("Android Performance & Saves");
+    if (and_toggle("GPU Turbo (Sustained Perf)", "TOTK_GPU_TURBO", "0")) {
+        const char *v = cfg_get("TOTK_GPU_TURBO");
+        android_set_gpu_turbo(v && strcmp(v, "0") != 0);
+    }
+    if (ImGui::Button("Export Save (.zip)...", ImVec2(-1.0f, 0.0f))) android_export_save();
+    if (ImGui::Button("Import Save (.zip)...", ImVec2(-1.0f, 0.0f))) android_import_save();
+#endif
     opt_end();
 }
 
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
     opt_slider("TOTK_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
+#ifdef __ANDROID__
+    and_heading("Android Audio");
+    if (ImGui::Button("Audio Output Device...", ImVec2(-1.0f, 0.0f))) android_open_audio_picker();
+#endif
     opt_end();
 }
 
@@ -812,6 +940,25 @@ static void tab_controls(float scale) {
     opt_toggle("TOTK_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
     opt_slider("TOTK_STICK_DEADZONE", UI_MENU_STICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%");
     opt_slider("TOTK_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.1f, "%.1f");
+#ifdef __ANDROID__
+    and_heading("Touch Gamepad");
+    and_toggle("Show Touch Gamepad", "TOTK_TOUCH_OVERLAY", "1");
+    and_slider_int("Gamepad Opacity", "TOTK_TOUCH_OPACITY", 10, 100, 5, 60, "%d %%");
+    {
+        static const char *const zv[] = {"circles", "halves"};
+        static const char *const zn[] = {"Circles", "Screen halves"};
+        and_choice("Stick Touch Area", "TOTK_TOUCH_STICK_ZONE", zv, zn, 2);
+    }
+    and_toggle("Tap Haptics", "TOTK_TOUCH_HAPTICS", "1");
+    and_toggle("Snap to Grid (Editor)", "TOTK_TOUCH_GRID", "0");
+    if (ImGui::Button("Edit Touch Layout...", ImVec2(-1.0f, 0.0f))) {
+        input_sdl_touch_set_editing(1);
+        set_open(0);
+    }
+    if (ImGui::Button("Reset Touch Layout", ImVec2(-1.0f, 0.0f))) {
+        input_sdl_touch_reset_layout();
+    }
+#endif
     binds_rows(scale);
     opt_end();
     binds_after_page();
@@ -1643,32 +1790,108 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
 
 static void perf_draw(const MenuTarget *t, float scale) {
     if (g_perf_mode == 2) return perf_full_draw(t, scale);
-    float w = (float)t->width;
+    float w = (float)t->width, h = (float)t->height;
     if (!g_perf_mode || !g_perf_text[0]) return;
     // with the menu open: under its window, over the dimming layout_menu drew before
     ImDrawList *dl = g_open.load(std::memory_order_relaxed) ? ImGui::GetBackgroundDrawList() : ImGui::GetForegroundDrawList();
+#ifdef __ANDROID__
+    char hud[256] = "";
+    if (and_row_has("fps")) {
+        snprintf(hud, sizeof hud, "%s", g_perf_text);
+    }
+    if (and_row_has("soc")) {
+        int tc = android_soc_temp_c();
+        if (tc > 0) snprintf(hud + strlen(hud), sizeof hud - strlen(hud), "%sSoC %dC", hud[0] ? " | " : "", tc);
+    }
+    if (and_row_has("bat")) {
+        int bp = android_battery_pct();
+        if (bp >= 0) snprintf(hud + strlen(hud), sizeof hud - strlen(hud), "%sBat %d%%", hud[0] ? " | " : "", bp);
+    }
+    if (and_row_has("drv")) {
+        const char *fg = cfg_get("TOTK_FRAMEGEN");
+        if (fg && strcmp(fg, "0") != 0 && vk_lsfg_available())
+            snprintf(hud + strlen(hud), sizeof hud - strlen(hud), "%sLSFG 2x", hud[0] ? " | " : "");
+    }
+    if (!hud[0]) snprintf(hud, sizeof hud, "%s", g_perf_text);
+
+    const char *sz_s = cfg_value("TOTK_PERF_SIZE");
+    float fmul = !strcmp(sz_s, "small") ? 0.85f : !strcmp(sz_s, "large") ? 1.25f : !strcmp(sz_s, "xl") ? 1.55f : 1.0f;
+    ImFont *font = ImGui::GetFont();
+    float fsize = ImGui::GetFontSize() * fmul;
+    ImVec2 sz = font->CalcTextSizeA(fsize, FLT_MAX, 0.0f, hud);
+    float pad = 6 * scale * fmul;
+    const char *pos_s = cfg_value("TOTK_PERF_POS");
+    float px = (!strcmp(pos_s, "tl") || !strcmp(pos_s, "bl")) ? 12 * scale : (w - 12 * scale - sz.x - pad * 2);
+    float py = (!strcmp(pos_s, "bl") || !strcmp(pos_s, "br")) ? (h - 12 * scale - sz.y - pad * 2) : 12 * scale;
+    ImVec2 p(px, py);
+
+    const char *out_s = cfg_value("TOTK_PERF_OUTLINE");
+    if (!strcmp(out_s, "box") || !*out_s) {
+        dl->AddRectFilled(p, ImVec2(p.x + sz.x + pad * 2, p.y + sz.y + pad * 2), IM_COL32(0, 0, 0, 155), 4 * scale);
+    } else if (strcmp(out_s, "none") != 0) {
+        float ow = !strcmp(out_s, "thick") ? 2.5f : !strcmp(out_s, "medium") ? 1.5f : 1.0f;
+        for (int ox = -1; ox <= 1; ox++) for (int oy = -1; oy <= 1; oy++) if (ox || oy)
+            dl->AddText(font, fsize, ImVec2(p.x + pad + ox * ow, p.y + pad + oy * ow), IM_COL32(0, 0, 0, 230), hud);
+    }
+    const char *col_s = cfg_value("TOTK_PERF_COLOR");
+    ImU32 col = !strcmp(col_s, "yellow") ? IM_COL32(255, 225, 80, 245)
+              : !strcmp(col_s, "green") ? IM_COL32(110, 245, 130, 245)
+              : !strcmp(col_s, "cyan") ? IM_COL32(90, 235, 255, 245)
+              : !strcmp(col_s, "magenta") ? IM_COL32(255, 120, 245, 245)
+              : IM_COL32(255, 255, 255, 240);
+    dl->AddText(font, fsize, ImVec2(p.x + pad, p.y + pad), col, hud);
+#else
+    (void)h;
     ImVec2 sz = ImGui::CalcTextSize(g_perf_text);
     float pad = 6 * scale;
     ImVec2 p(w - 12 * scale - sz.x - pad * 2, 12 * scale);   // the top right corner: the game's HUD leaves it empty
     dl->AddRectFilled(p, ImVec2(p.x + sz.x + pad * 2, p.y + sz.y + pad * 2), IM_COL32(0, 0, 0, 150), 4 * scale);
     dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, 235), g_perf_text);
+#endif
 }
 
 #ifdef __ANDROID__
 static void touch_overlay_draw(const MenuTarget *t) {
-    if (!input_sdl_touch_enabled()) return;
+    int editing = input_sdl_touch_editing();
+    int pad_on = input_sdl_touch_enabled();
     TouchControl ctls[24];
     int n = input_sdl_touch_layout((float)t->width, (float)t->height, ctls, 24);
     uint64_t held = input_sdl_touch_held();
+    int op = input_sdl_touch_opacity();
+    float alpha = editing ? 0.9f : (float)op / 100.0f;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    if (editing) {
+        const char *grid = cfg_get("TOTK_TOUCH_GRID");
+        if (grid && strcmp(grid, "1") == 0) {
+            for (int gx = 1; gx < 40; gx++) {
+                float x = (float)t->width * (float)gx / 40.0f;
+                dl->AddLine(ImVec2(x, 0), ImVec2(x, (float)t->height), IM_COL32(255, 255, 255, 28));
+            }
+            for (int gy = 1; gy < 24; gy++) {
+                float y = (float)t->height * (float)gy / 24.0f;
+                dl->AddLine(ImVec2(0, y), ImVec2((float)t->width, y), IM_COL32(255, 255, 255, 28));
+            }
+        }
+        float bw = (float)t->width * 0.16f, bh = (float)t->height * 0.08f;
+        float bx1 = (float)t->width * 0.31f, bx2 = (float)t->width * 0.53f, by = (float)t->height * 0.03f;
+        dl->AddRectFilled(ImVec2(bx1, by), ImVec2(bx1 + bw, by + bh), IM_COL32(40, 140, 60, 220), 8.0f);
+        dl->AddRectFilled(ImVec2(bx2, by), ImVec2(bx2 + bw, by + bh), IM_COL32(160, 55, 55, 220), 8.0f);
+        ImVec2 s1 = ImGui::CalcTextSize("DONE"), s2 = ImGui::CalcTextSize("RESET");
+        dl->AddText(ImVec2(bx1 + (bw - s1.x) * 0.5f, by + (bh - s1.y) * 0.5f), IM_COL32(255, 255, 255, 255), "DONE");
+        dl->AddText(ImVec2(bx2 + (bw - s2.x) * 0.5f, by + (bh - s2.y) * 0.5f), IM_COL32(255, 255, 255, 255), "RESET");
+    }
     for (int i = 0; i < n; i++) {
-        bool down = ctls[i].kind == 0 && (held & (1ull << ctls[i].bit));
-        ImU32 fill = down ? IM_COL32(255, 255, 255, 90) : IM_COL32(20, 24, 32, 95);
-        ImU32 ring = down ? IM_COL32(255, 255, 255, 210) : IM_COL32(230, 235, 245, 145);
+        if (!editing && !pad_on && ctls[i].kind != 3) continue;
+        bool down = !editing && ctls[i].kind == 0 && (held & (1ull << ctls[i].bit));
+        int fa = (int)((down ? 140.0f : 95.0f) * alpha);
+        int ra = (int)((down ? 240.0f : 170.0f) * alpha);
+        int ta = (int)(245.0f * alpha);
+        ImU32 fill = down ? IM_COL32(255, 255, 255, fa) : IM_COL32(20, 24, 32, fa);
+        ImU32 ring = editing ? IM_COL32(236, 194, 84, 220) : (down ? IM_COL32(255, 255, 255, ra) : IM_COL32(230, 235, 245, ra));
         dl->AddCircleFilled(ImVec2(ctls[i].x, ctls[i].y), ctls[i].r, fill, 24);
-        dl->AddCircle(ImVec2(ctls[i].x, ctls[i].y), ctls[i].r, ring, 24, 2.0f);
+        dl->AddCircle(ImVec2(ctls[i].x, ctls[i].y), ctls[i].r, ring, 24, editing ? 2.5f : 2.0f);
         ImVec2 sz = ImGui::CalcTextSize(ctls[i].label);
-        dl->AddText(ImVec2(ctls[i].x - sz.x * 0.5f, ctls[i].y - sz.y * 0.5f), IM_COL32(245, 248, 255, 215), ctls[i].label);
+        dl->AddText(ImVec2(ctls[i].x - sz.x * 0.5f, ctls[i].y - sz.y * 0.5f), IM_COL32(245, 248, 255, ta), ctls[i].label);
     }
 }
 #endif
@@ -1704,7 +1927,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             set_open(1);
             open = true;
 #ifdef __ANDROID__
-        } else if (!g_perf_mode && !text_entry && !input_sdl_touch_enabled()) {
+        } else if (0) {   // MENU button is always drawn on Android even when touch gamepad is hidden
 #else
         } else if (!g_perf_mode && !text_entry) {
 #endif

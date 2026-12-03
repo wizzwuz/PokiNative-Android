@@ -27,6 +27,7 @@
 #include "vk.h"
 #include "vk_taa.h"
 #include "vk_slfg.h"
+#include "vk_lsfg.h"
 #include "platform/platform.h"
 
 #define FRAMES 2
@@ -322,6 +323,7 @@ static int create_swapchain(void) {
 
     vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    vk_lsfg_destroy();
     VkSwapchainKHR old = g_sc;
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_surface, .minImageCount = count,
@@ -575,21 +577,6 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         rt_log("gfx: present fence wait timed out");
         goto out;
     }
-    uint32_t idx = 0;
-    VkResult r = slfg_vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        plat_xchg32(&g_dirty, 1);
-        if (!create_swapchain()) goto out;
-        r = slfg_vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
-    }
-    vk_device_fault_report(r);
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
-    if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
-    vkResetFences(c->device, 1, &g_fence[slot]);
-    if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
-        g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
-        g_th_pending[slot] = 0;
-    }
 
     int cx = 0, cy = 0, cw = w, ch = h;
     if (crop && crop[2] > 0 && crop[3] > 0) { cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3]; }
@@ -598,142 +585,209 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     if (cx + cw > w) cw = w - cx;
     if (cy + ch > h) ch = h - cy;
     window_settings_live();
-    // The menu overlay: laid out before recording (its first frame starts the ImGui back end and uploads the font)
-    const char *menu_shot = NULL;
-    MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue, g_sc_fmt, g_sc_ext.width,
-                     g_sc_ext.height, cw, ch, g_scaler};
-    int overlay = g_sc_view[idx] &&
-                  menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
-    int cap = (g_capture || menu_shot) && ensure_capture_buffer();
-    int thumb = g_th_n && ensure_thumbs();
 
-    VkCommandBuffer cb = g_cb[slot];
-    vkResetCommandBuffer(cb, 0);
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(cb, &bi);
-    uint64_t crumb = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-    vk_crumb(cb, VK_CRUMB_PRESENT, crumb);
-    {   // KarPur DLSS upscaling (vk_taa.c): DLSS's picture with the game's HUD over it takes the game image's place
-        VkImage up;
-        int uw, uh;
-        int composed = general && vk_taa_compose(cb, slot, src, fmt, w, h, &up, &uw, &uh);
-        if (!composed) slfg_frame(cb, NULL);   // KarPur TOTK_FRAMEGEN: a frame without the scene still gets its markers
-        if (composed) {
-            src = up, fmt = VK_FORMAT_R8G8B8A8_UNORM;
-            if (cx == 0 && cy == 0 && cw == w && ch == h) cw = uw, ch = uh;
-            else cx = cx * uw / w, cy = cy * uh / h, cw = cw * uw / w, ch = ch * uh / h;
-            w = uw, h = uh;
+    int lsfg_active = 0;
+    int lsfg_passes = 1;
+    int lsfg_has_hist = 0;
+#ifdef __ANDROID__
+    {
+        const char *fg = cfg_get("TOTK_FRAMEGEN");
+        int fg_on = fg && *fg && strcmp(fg, "0") != 0;
+        vk_lsfg_poll(plat_now_ns());
+        if (fg_on && general && !menu_is_open() && vk_lsfg_available()) {
+            VkOffset3D offs[2] = {{cx, cy, 0}, {cx + cw, cy + ch, 1}};
+            if (vk_lsfg_prepare((VkExtent2D){(uint32_t)cw, (uint32_t)ch}, offs)) {
+                lsfg_active = 1;
+                lsfg_has_hist = vk_lsfg_has_history();
+                if (lsfg_has_hist) lsfg_passes = 2;
+            }
+        } else if (!fg_on) {
+            vk_lsfg_forget();
         }
     }
-    VkImage dst = g_sc_img[idx];
-    sync_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
-                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    const int rect[4] = {cx, cy, cw, ch};
-    int to[4];   // where the picture goes in the swapchain image: {x, y, w, h}
-    gfx_fit_rect(cw, ch, (int)g_sc_ext.width, (int)g_sc_ext.height, to);
-    if (to[2] != (int)g_sc_ext.width || to[3] != (int)g_sc_ext.height) {   // black bars beside or above and below it
-        VkClearColorValue black = {.float32 = {0, 0, 0, 1}};
-        VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
-        sync_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                     VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    }
-    // Colour adjustment (TOTK_COLOR_*, vk_color.c): an adjusted copy of the crop takes the game image's place below
-    VkImage graded = general ? vk_color_record(cb, slot, src, fmt, rect) : VK_NULL_HANDLE;
-    const int grect[4] = {0, 0, cw, ch};
-    VkImage psrc = graded ? graded : src;
-    VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : fmt;
-    const int *prect = graded ? grect : rect;
-    // FSR (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
-    int fsr = general && vk_fsr_record(cb, slot, psrc, pfmt, graded ? cw : w, graded ? ch : h, prect, dst, to);
-    g_scaler = fsr ? 2 : cw != to[2] || ch != to[3];
-    if (!fsr) {
-        if (general)   // a GENERAL source (vk_texture.c images): earlier submissions' writes become visible to the blit here
-            sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+#endif
+
+    for (int lpass = 0; lpass < lsfg_passes; lpass++) {
+        int is_interp = lsfg_active && lsfg_has_hist && lpass == 0;
+        slot = g_frame % FRAMES;
+        if (lpass > 0 && vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) {
+            rt_log("gfx: present fence wait timed out");
+            goto out;
+        }
+        uint32_t idx = 0;
+        VkResult r = slfg_vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+            plat_xchg32(&g_dirty, 1);
+            if (!create_swapchain()) goto out;
+            r = slfg_vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+        }
+        vk_device_fault_report(r);
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_lsfg_forget(); goto out; }     // lost, not ready: skip the frame
+        if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
+        vkResetFences(c->device, 1, &g_fence[slot]);
+        if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
+            g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
+            g_th_pending[slot] = 0;
+        }
+
+        // The menu overlay: laid out before recording (its first frame starts the ImGui back end and uploads the font)
+        const char *menu_shot = NULL;
+        MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue, g_sc_fmt, g_sc_ext.width,
+                         g_sc_ext.height, cw, ch, g_scaler};
+        int overlay = g_sc_view[idx] &&
+                      menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
+        int cap = !is_interp && (g_capture || menu_shot) && ensure_capture_buffer();
+        int thumb = !is_interp && g_th_n && ensure_thumbs();
+
+        VkCommandBuffer cb = g_cb[slot];
+        vkResetCommandBuffer(cb, 0);
+        VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        vkBeginCommandBuffer(cb, &bi);
+        uint64_t crumb = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        vk_crumb(cb, VK_CRUMB_PRESENT, crumb);
+
+        VkImage frame_src = src;
+        VkFormat frame_fmt = fmt;
+        int frame_w = w, frame_h = h;
+        int fcx = cx, fcy = cy, fcw = cw, fch = ch;
+        int frame_general = general;
+        if (!is_interp) {   // KarPur DLSS upscaling (vk_taa.c): DLSS's picture with the game's HUD over it takes the game image's place
+            VkImage up;
+            int uw, uh;
+            int composed = frame_general && vk_taa_compose(cb, slot, frame_src, frame_fmt, frame_w, frame_h, &up, &uw, &uh);
+            if (!composed) slfg_frame(cb, NULL);   // KarPur TOTK_FRAMEGEN: a frame without the scene still gets its markers
+            if (composed) {
+                frame_src = up, frame_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+                if (fcx == 0 && fcy == 0 && fcw == frame_w && fch == frame_h) fcw = uw, fch = uh;
+                else fcx = fcx * uw / frame_w, fcy = fcy * uh / frame_h, fcw = fcw * uw / frame_w, fch = fch * uh / frame_h;
+                frame_w = uw, frame_h = uh;
+            }
+        }
+        int did_lsfg = 0;
+        if (lsfg_active && lpass == 0) {
+            VkImageView mid_view = VK_NULL_HANDLE;
+            sync_barrier(cb, frame_src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                          VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkImageBlit region = {
-            .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .srcOffsets = {{prect[0], prect[1], 0}, {prect[0] + cw, prect[1] + ch, 1}},
-            .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
-        vkCmdBlitImage(cb, psrc, general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
-        if (general)   // later submissions that write the source wait for the blit's read
-            sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
-                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
-    }
-    // last: the image's layout, and the stage and access of its last write, as each step leaves it
-    VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    VkPipelineStageFlags2 last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    VkAccessFlags2 last_write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    if (overlay) {
-        sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, last_stage, last_write,
-                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sc_view[idx],
-                                        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext}, .layerCount = 1,
-                              .colorAttachmentCount = 1, .pColorAttachments = &ca};
-        vkCmdBeginRendering(cb, &ri);
-        menu_overlay_draw(cb);
-        vkCmdEndRendering(cb);
-        last = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        last_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        last_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    }
-    if (cap) {
-        sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
-                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                                .imageExtent = {g_sc_ext.width, g_sc_ext.height, 1}};
-        vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_cap_buf, 1, &bc);
-        last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        last_write = 0;
-    }
-    if (thumb) {
-        if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            VkImage mid = vk_lsfg_record(cb, frame_src, is_interp, &mid_view);
+            did_lsfg = 1;
+            if (is_interp && mid) {
+                frame_src = mid;
+                frame_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+                fcx = 0; fcy = 0; frame_w = fcw; frame_h = fch;
+            }
+        }
+        VkImage dst = g_sc_img[idx];
+        sync_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const int rect[4] = {fcx, fcy, fcw, fch};
+        int to[4];   // where the picture goes in the swapchain image: {x, y, w, h}
+        gfx_fit_rect(fcw, fch, (int)g_sc_ext.width, (int)g_sc_ext.height, to);
+        if (to[2] != (int)g_sc_ext.width || to[3] != (int)g_sc_ext.height) {   // black bars beside or above and below it
+            VkClearColorValue black = {.float32 = {0, 0, 0, 1}};
+            VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+            sync_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                         VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }
+        // Colour adjustment (TOTK_COLOR_*, vk_color.c): an adjusted copy of the crop takes the game image's place below
+        VkImage graded = frame_general ? vk_color_record(cb, slot, frame_src, frame_fmt, rect) : VK_NULL_HANDLE;
+        const int grect[4] = {0, 0, fcw, fch};
+        VkImage psrc = graded ? graded : frame_src;
+        VkFormat pfmt = graded ? VK_FORMAT_R16G16B16A16_SFLOAT : frame_fmt;
+        const int *prect = graded ? grect : rect;
+        // FSR (TOTK_UPSCALER) when the picture's rectangle is larger than the crop; else the bilinear blit
+        int fsr = frame_general && vk_fsr_record(cb, slot, psrc, pfmt, graded ? fcw : frame_w, graded ? fch : frame_h, prect, dst, to);
+        g_scaler = fsr ? 2 : fcw != to[2] || fch != to[3];
+        if (!fsr) {
+            if (frame_general)   // a GENERAL source (vk_texture.c images): earlier submissions' writes become visible to the blit here
+                sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                             VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            VkImageBlit region = {
+                .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .srcOffsets = {{prect[0], prect[1], 0}, {prect[0] + fcw, prect[1] + fch, 1}},
+                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
+            vkCmdBlitImage(cb, psrc, frame_general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+            if (frame_general)   // later submissions that write the source wait for the blit's read
+                sync_barrier(cb, psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
+                             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+        }
+        // last: the image's layout, and the stage and access of its last write, as each step leaves it
+        VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        VkPipelineStageFlags2 last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        VkAccessFlags2 last_write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        if (overlay) {
+            sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, last_stage, last_write,
+                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sc_view[idx],
+                                            .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                            .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+            VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext}, .layerCount = 1,
+                                  .colorAttachmentCount = 1, .pColorAttachments = &ca};
+            vkCmdBeginRendering(cb, &ri);
+            menu_overlay_draw(cb);
+            vkCmdEndRendering(cb);
+            last = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            last_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            last_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        }
+        if (cap) {
             sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
                          VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        last_write = 0;
-        record_thumb(cb, dst, slot);
-    }
-    sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
-    vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
-    vkEndCommandBuffer(cb);
+            VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                    .imageExtent = {g_sc_ext.width, g_sc_ext.height, 1}};
+            vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_cap_buf, 1, &bc);
+            last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            last_write = 0;
+        }
+        if (thumb) {
+            if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
+                             VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            last_write = 0;
+            record_thumb(cb, dst, slot);
+        }
+        sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
+        vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
+        vkEndCommandBuffer(cb);
 
-    VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
-                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
-    VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
-                                 .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
-    VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
-                        .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
-                        .pSignalSemaphoreInfos = &sig};
-    vk_sync_flush_for_present();   // KarPur: a deferred submission draws the frame this presents
-    vk_queue_lock();
-    r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
-    vk_queue_unlock();
-    if (r == VK_SUCCESS) {
-        g_flip_on = 1;
-        g_flip_idx = idx;
-        if (!defer) flip_locked();
-    } else {
-        vk_device_fault_report(r);
-        rt_log("gfx: present submit failed (%d)", (int)r);
-    }
-    g_frame++;
-    if (cap) {
-        vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
-        vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
-        g_cap_w = (int)g_sc_ext.width;
-        g_cap_h = (int)g_sc_ext.height;
-        g_cap_valid = 1;
-        if (menu_shot) save_capture(menu_shot);
+        VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
+                                      .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+        VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
+                                     .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
+        VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
+                            .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
+                            .pSignalSemaphoreInfos = &sig};
+        vk_sync_flush_for_present();   // KarPur: a deferred submission draws the frame this presents
+        vk_queue_lock();
+        r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
+        vk_queue_unlock();
+        if (r == VK_SUCCESS) {
+            if (did_lsfg) vk_lsfg_submitted();
+            g_flip_on = 1;
+            g_flip_idx = idx;
+            if (!defer || is_interp) flip_locked();
+        } else {
+            if (did_lsfg) vk_lsfg_forget();
+            vk_device_fault_report(r);
+            rt_log("gfx: present submit failed (%d)", (int)r);
+        }
+        g_frame++;
+        if (cap) {
+            vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
+            vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
+            g_cap_w = (int)g_sc_ext.width;
+            g_cap_h = (int)g_sc_ext.height;
+            g_cap_valid = 1;
+            if (menu_shot) save_capture(menu_shot);
+        }
     }
 out:
     plat_rmutex_unlock(&g_pl);
@@ -787,6 +841,7 @@ void gfx_window_release_vk(void) {
             g_sc_view[i] = VK_NULL_HANDLE;
         }
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
+        vk_lsfg_destroy();
         if (g_sc) slfg_vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) slfg_vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;

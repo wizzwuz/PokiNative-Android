@@ -7,10 +7,13 @@
 // camera is on and no text entry or menu is open; Esc releases it until a click in the window (and closing the menu
 // opened by that Esc gives it back); losing the focus releases it until the window has the focus again.
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <SDL3/SDL.h>
 
+#include "android_bridge.h"
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
@@ -234,25 +237,95 @@ void ikb_mouse_take(int32_t *dx, int32_t *dy) {
 }
 
 #ifdef __ANDROID__
-// ---- Android on-screen touch gamepad
-enum { TOUCH_MAX_FINGERS = 10 };
+// ---- Android on-screen touch gamepad + layout editor
+enum { TOUCH_MAX_FINGERS = 10, TOUCH_CTL_MAX = 17 };
 typedef struct { SDL_FingerID id; int idx; float x, y; } TouchFinger;
 static TouchFinger tfingers[TOUCH_MAX_FINGERS];
 static volatile uint64_t touch_buttons_held;
 static volatile int32_t touch_lx, touch_ly, touch_rx, touch_ry;
 static PlatMutex touch_lock = PLAT_MUTEX_INIT;
+static volatile int touch_editing;
+static int touch_drag_idx = -1;
+static SDL_FingerID touch_drag_finger;
+static float touch_custom_xy[TOUCH_CTL_MAX][2];
+static int touch_custom_loaded;
 
 int input_sdl_touch_enabled(void) {
     const char *v = cfg_get("TOTK_TOUCH_OVERLAY");
     return !v || !*v || strcmp(v, "0") != 0;
 }
 
+int input_sdl_touch_opacity(void) {
+    const char *v = cfg_get("TOTK_TOUCH_OPACITY");
+    int o = v && *v ? atoi(v) : 60;
+    if (o < 10) o = 10;
+    if (o > 100) o = 100;
+    return o;
+}
+
+int input_sdl_touch_editing(void) {
+    return __atomic_load_n(&touch_editing, __ATOMIC_RELAXED);
+}
+
+void input_sdl_touch_set_editing(int on) {
+    __atomic_store_n(&touch_editing, on ? 1 : 0, __ATOMIC_RELAXED);
+    touch_drag_idx = -1;
+    touch_drag_finger = 0;
+}
+
+static void touch_layout_path(char *buf, size_t n) {
+    const char *dir = plat_android_data_dir();
+    snprintf(buf, n, "%s/touch_layout.ini", (dir && *dir) ? dir : ".");
+}
+
+static void touch_layout_load_once(void) {
+    if (touch_custom_loaded) return;
+    touch_custom_loaded = 1;
+    for (int i = 0; i < TOUCH_CTL_MAX; i++) touch_custom_xy[i][0] = touch_custom_xy[i][1] = -1.0f;
+    char path[PLAT_PATH_MAX * 2];
+    touch_layout_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    int idx = 0;
+    float nx = 0, ny = 0;
+    while (fscanf(f, "%d=%f,%f\n", &idx, &nx, &ny) == 3) {
+        if (idx >= 0 && idx < TOUCH_CTL_MAX && nx >= 0.02f && nx <= 0.98f && ny >= 0.02f && ny <= 0.98f) {
+            touch_custom_xy[idx][0] = nx;
+            touch_custom_xy[idx][1] = ny;
+        }
+    }
+    fclose(f);
+}
+
+static void touch_layout_save(void) {
+    char path[PLAT_PATH_MAX * 2];
+    touch_layout_path(path, sizeof path);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < TOUCH_CTL_MAX; i++) {
+        if (touch_custom_xy[i][0] >= 0.0f && touch_custom_xy[i][1] >= 0.0f)
+            fprintf(f, "%d=%.4f,%.4f\n", i, touch_custom_xy[i][0], touch_custom_xy[i][1]);
+    }
+    fclose(f);
+}
+
+void input_sdl_touch_reset_layout(void) {
+    plat_mutex_lock(&touch_lock);
+    touch_custom_loaded = 1;
+    for (int i = 0; i < TOUCH_CTL_MAX; i++) touch_custom_xy[i][0] = touch_custom_xy[i][1] = -1.0f;
+    char path[PLAT_PATH_MAX * 2];
+    touch_layout_path(path, sizeof path);
+    remove(path);
+    plat_mutex_unlock(&touch_lock);
+}
+
 int input_sdl_touch_layout(float w, float h, TouchControl *out, int max) {
+    touch_layout_load_once();
     float u = h < w ? h : w;
     float br = u * 0.055f, sr = u * 0.115f, dr = u * 0.044f;
     float dpad_x = w * 0.24f, dpad_y = h * 0.79f, dpad_d = u * 0.088f;
     float face_x = w * 0.86f, face_y = h * 0.50f, face_d = u * 0.105f;
-    const TouchControl list[] = {
+    TouchControl list[] = {
         {1, 0, w * 0.13f, h * 0.56f, sr, "L"},
         {2, 0, w * 0.72f, h * 0.76f, sr, "R"},
         {0, B_A, face_x + face_d, face_y, br, "A"},
@@ -272,6 +345,12 @@ int input_sdl_touch_layout(float w, float h, TouchControl *out, int max) {
         {3, 0, w * 0.50f, h * 0.08f, dr, "MENU"},
     };
     int n = (int)(sizeof list / sizeof *list);
+    for (int i = 0; i < n && i < TOUCH_CTL_MAX; i++) {
+        if (touch_custom_xy[i][0] >= 0.0f && touch_custom_xy[i][1] >= 0.0f) {
+            list[i].x = touch_custom_xy[i][0] * w;
+            list[i].y = touch_custom_xy[i][1] * h;
+        }
+    }
     if (n > max) n = max;
     memcpy(out, list, (size_t)n * sizeof *out);
     return n;
@@ -302,20 +381,27 @@ static void touch_recompute(const TouchControl *ctls, int nctl) {
     __atomic_store_n(&touch_ry, ry, __ATOMIC_RELAXED);
 }
 
-static int touch_hit(const TouchControl *ctls, int nctl, float px, float py) {
+static int touch_hit(const TouchControl *ctls, int nctl, float px, float py, float w, int pad_on, int halves) {
     int best = -1;
     float best_d2 = 1e30f;
     for (int i = 0; i < nctl; i++) {
+        if (!pad_on && ctls[i].kind != 3) continue;
         float dx = px - ctls[i].x, dy = py - ctls[i].y;
         float r = ctls[i].r * 1.25f;
         float d2 = dx * dx + dy * dy;
         if (d2 <= r * r && d2 < best_d2) best = i, best_d2 = d2;
     }
+    if (best < 0 && pad_on && halves) {
+        int stick_kind = px < w * 0.5f ? 1 : 2;
+        for (int i = 0; i < nctl; i++) {
+            if (ctls[i].kind == stick_kind) return i;
+        }
+    }
     return best;
 }
 
 static void touch_event(const SDL_Event *e) {
-    if (!win || !input_sdl_touch_enabled() || menu_is_open() || menu_text_entry_active()) return;
+    if (!win || menu_is_open() || menu_text_entry_active()) return;
     if (e->type != SDL_EVENT_FINGER_DOWN && e->type != SDL_EVENT_FINGER_MOTION && e->type != SDL_EVENT_FINGER_UP) return;
     int iw = 0, ih = 0;
     SDL_GetWindowSizeInPixels(win, &iw, &ih);
@@ -323,13 +409,63 @@ static void touch_event(const SDL_Event *e) {
     TouchControl ctls[24];
     int nctl = input_sdl_touch_layout((float)iw, (float)ih, ctls, 24);
     float px = e->tfinger.x * (float)iw, py = e->tfinger.y * (float)ih;
-    int toggle = 0;
+
+    if (input_sdl_touch_editing()) {
+        float u = (float)(ih < iw ? ih : iw);
+        if (e->type == SDL_EVENT_FINGER_DOWN && py < (float)ih * 0.14f) {
+            if (px >= (float)iw * 0.30f && px <= (float)iw * 0.48f) {
+                input_sdl_touch_set_editing(0);
+                return;
+            }
+            if (px >= (float)iw * 0.52f && px <= (float)iw * 0.70f) {
+                input_sdl_touch_reset_layout();
+                return;
+            }
+        }
+        plat_mutex_lock(&touch_lock);
+        if (e->type == SDL_EVENT_FINGER_DOWN && touch_drag_idx < 0) {
+            int idx = touch_hit(ctls, nctl, px, py, (float)iw, 1, 0);
+            if (idx >= 0) {
+                touch_drag_idx = idx;
+                touch_drag_finger = e->tfinger.fingerID;
+            }
+        } else if (e->type == SDL_EVENT_FINGER_MOTION && touch_drag_idx >= 0 && touch_drag_finger == e->tfinger.fingerID) {
+            float nx = e->tfinger.x, ny = e->tfinger.y;
+            const char *grid = cfg_get("TOTK_TOUCH_GRID");
+            if (grid && strcmp(grid, "1") == 0) {
+                nx = roundf(nx * 40.0f) / 40.0f;
+                ny = roundf(ny * 24.0f) / 24.0f;
+            }
+            if (nx < 0.03f) nx = 0.03f;
+            if (nx > 0.97f) nx = 0.97f;
+            if (ny < 0.04f) ny = 0.04f;
+            if (ny > 0.96f) ny = 0.96f;
+            touch_custom_xy[touch_drag_idx][0] = nx;
+            touch_custom_xy[touch_drag_idx][1] = ny;
+        } else if (e->type == SDL_EVENT_FINGER_UP && touch_drag_finger == e->tfinger.fingerID) {
+            touch_drag_idx = -1;
+            touch_drag_finger = 0;
+            touch_layout_save();
+        }
+        plat_mutex_unlock(&touch_lock);
+        (void)u;
+        return;
+    }
+
+    int pad_on = input_sdl_touch_enabled();
+    const char *zone = cfg_get("TOTK_TOUCH_STICK_ZONE");
+    int halves = zone && strcmp(zone, "halves") == 0;
+    const char *hap = cfg_get("TOTK_TOUCH_HAPTICS");
+    int haptics = !hap || !*hap || strcmp(hap, "0") != 0;
+    int toggle = 0, tapped = 0;
     plat_mutex_lock(&touch_lock);
     if (e->type == SDL_EVENT_FINGER_DOWN) {
-        int idx = touch_hit(ctls, nctl, px, py);
+        int idx = touch_hit(ctls, nctl, px, py, (float)iw, pad_on, halves);
         if (idx >= 0 && ctls[idx].kind == 3) {
             toggle = 1;
+            tapped = 1;
         } else if (idx >= 0) {
+            tapped = 1;
             for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
                 if (!tfingers[i].id) {
                     tfingers[i] = (TouchFinger){e->tfinger.fingerID, idx, px, py};
@@ -352,6 +488,7 @@ static void touch_event(const SDL_Event *e) {
     }
     touch_recompute(ctls, nctl);
     plat_mutex_unlock(&touch_lock);
+    if (tapped && haptics) android_tap_haptic();
     if (toggle) menu_toggle();
 }
 

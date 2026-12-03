@@ -80,6 +80,20 @@ extern "C" void menu_sdl_event(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_WHEEL:
         if (menu_is_open() || menu_text_entry_active()) menu_event_wheel(e->wheel.x, e->wheel.y);
         return;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP: {
+        if (!menu_is_open() && !menu_text_entry_active()) return;
+        SDL_Window *w = gfx_window_sdl();
+        int iw = 0, ih = 0;
+        if (!w) return;
+        SDL_GetWindowSizeInPixels(w, &iw, &ih);
+        if (iw <= 0 || ih <= 0) return;
+        menu_event_mouse_pos(e->tfinger.x * (float)iw, e->tfinger.y * (float)ih);
+        if (e->type != SDL_EVENT_FINGER_MOTION)
+            menu_event_mouse_button(0, e->type == SDL_EVENT_FINGER_DOWN);
+        return;
+    }
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         menu_event_focus(e->type == SDL_EVENT_WINDOW_FOCUS_GAINED);

@@ -15,9 +15,22 @@ REPO_BRANCH         = "main" #@param {type:"string"}
 
 #@markdown **Engine, Performance & Gameplay Options**
 FPS_60              = True #@param {type:"boolean"}
+FPS_LIMIT           = "60" #@param ["30", "40", "60", "120", "display", "0"]
 OPERATION_MODE      = "handheld" #@param ["handheld", "docked"]
 RENDER_SCALE        = "game" #@param ["game", "50", "67", "75", "100"]
+UPSCALER            = "fsr" #@param ["fsr", "bilinear"]
+SHARPNESS           = 80 #@param {type:"slider", min:0, max:100, step:5}
+ASPECT              = "fit" #@param ["fit", "stretch"]
+FRAMEGEN            = False #@param {type:"boolean"}
+FRAMEGEN_TARGET     = "60" #@param ["60", "0"]
+LOSSLESS_DLL        = "" #@param {type:"string"}
+GPU_TURBO           = False #@param {type:"boolean"}
+PERF_OVERLAY        = "off" #@param ["off", "fps", "full"]
 TOUCH_OVERLAY       = True #@param {type:"boolean"}
+TOUCH_OPACITY       = 60 #@param {type:"slider", min:10, max:100, step:5}
+TOUCH_STICK_ZONE    = "circles" #@param ["circles", "halves"]
+PAD_LAYOUT          = "auto" #@param ["auto", "nintendo", "xbox", "xbox_prompts"]
+MENU_LOCK           = False #@param {type:"boolean"}
 SPAWN_LEVEL         = "switch" #@param ["switch", "switch2", "enhanced", "extreme"]
 NO_EXCLUSIVES       = False #@param {type:"boolean"}
 NO_TRADE_EVO        = False #@param {type:"boolean"}
@@ -335,7 +348,7 @@ def find_all_files(specs: str, search_dirs):
 # ------------------------------------------------------------------------------
 layout.start_stage("inputs", "Checking Drive & Game Inputs")
 
-if USE_DRIVE or any("/content/drive" in str(x) for x in (BASE_GAME, UPDATE_NSP, DLC_NSPS, KEYS_FILE, FIRMWARE_PATH, OUTPUT_DIR, CUSTOM_VK_DRIVER)):
+if USE_DRIVE or any("/content/drive" in str(x) for x in (BASE_GAME, UPDATE_NSP, DLC_NSPS, KEYS_FILE, FIRMWARE_PATH, OUTPUT_DIR, CUSTOM_VK_DRIVER, LOSSLESS_DLL)):
     if not Path("/content/drive/MyDrive").exists():
         layout.subtask("Mounting Google Drive...")
         from google.colab import drive
@@ -680,17 +693,27 @@ for so in extra_sos:
 run_cmd(apk_cmd, cwd=repo, env=env, desc="Creating and signing PokiNative.apk...")
 
 # Generate karpur.ini & env.txt from Colab form options
+eff_fps_limit = FPS_LIMIT if str(FPS_LIMIT).strip() else ("60" if FPS_60 else "30")
+if not FPS_60 and eff_fps_limit == "60":
+    eff_fps_limit = "30"
+lossless_file = find_file(LOSSLESS_DLL, search_dirs) if str(LOSSLESS_DLL).strip() else find_file("Lossless.dll", search_dirs)
+
 ini_lines = [
     "[frame rate]",
     f"FPS60 = {1 if FPS_60 else 0}",
-    f"FPS_LIMIT = {60 if FPS_60 else 30}",
+    f"FPS_LIMIT = {eff_fps_limit}",
     "",
     "[display]",
     f"RENDER_SCALE = {RENDER_SCALE}",
+    f"UPSCALER = {UPSCALER}",
+    f"SHARPNESS = {int(SHARPNESS)}",
+    f"ASPECT = {ASPECT}",
+    f"FRAMEGEN = {1 if FRAMEGEN else 0}",
+    f"FRAMEGEN_TARGET = {FRAMEGEN_TARGET}",
     f"POPULATION = {SPAWN_LEVEL}",
     f"NO_EXCLUSIVES = {1 if NO_EXCLUSIVES else 0}",
     f"NO_TRADE_EVO = {1 if NO_TRADE_EVO else 0}",
-    "PERF_OVERLAY = off",
+    f"PERF_OVERLAY = {PERF_OVERLAY}",
     "",
     "[language]",
     f"OPERATION_MODE = {OPERATION_MODE}",
@@ -701,8 +724,12 @@ ini_lines += [
     "",
     "[input]",
     f"TOUCH_OVERLAY = {1 if TOUCH_OVERLAY else 0}",
+    f"TOUCH_OPACITY = {int(TOUCH_OPACITY)}",
+    f"TOUCH_STICK_ZONE = {TOUCH_STICK_ZONE}",
+    f"PAD_LAYOUT = {PAD_LAYOUT}",
     "",
     "[performance]",
+    f"GPU_TURBO = {1 if GPU_TURBO else 0}",
     "SHADER_MEMO = 1",
     "PIPE_MEMO = 1",
 ]
@@ -711,6 +738,9 @@ ini_text = "\n".join(ini_lines) + "\n"
 env_lines = [
     "TOTK_SHADOW=1",
     f"TOTK_TOUCH_OVERLAY={1 if TOUCH_OVERLAY else 0}",
+    f"TOTK_MENU_LOCK={1 if MENU_LOCK else 0}",
+    f"TOTK_FRAMEGEN={1 if FRAMEGEN else 0}",
+    f"TOTK_GPU_TURBO={1 if GPU_TURBO else 0}",
 ]
 if xlate_id_val:
     env_lines.append(f"TOTK_XLATE_ID={xlate_id_val}")
@@ -737,6 +767,9 @@ with zipfile.ZipFile(data_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=T
         zf.write(android_out / "romfs-index.bin", "romfs-index.bin")
     if (repo / "game" / "ui_patch.txt").is_file():
         zf.write(repo / "game" / "ui_patch.txt", "ui_patch.txt")
+    if lossless_file and lossless_file.is_file():
+        layout.log(f"Bundling Lossless.dll: {lossless_file}")
+        zf.write(lossless_file, "Lossless.dll")
     zf.writestr("karpur.ini", ini_text)
     zf.writestr("env.txt", env_text)
 

@@ -122,19 +122,334 @@ def main() -> None:
 </manifest>
 ''', encoding="utf-8")
 
-        # Java: SDL3 sources + PokiActivity subclass
+        # Java: SDL3 sources + PokiBridge + PokiActivity subclass
         java_src = td / "java"
         shutil.copytree(args.sdl_java, java_src)
+        bridge_dir = java_src / "org" / "pokinative" / "bridge"
+        bridge_dir.mkdir(parents=True, exist_ok=True)
+        (bridge_dir / "PokiBridge.java").write_text('''package org.pokinative.bridge;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.system.Os;
+import android.view.WindowManager;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
+
+public final class PokiBridge {
+    private static final int REQ_LOSSLESS = 0x4c53;
+    private static final int REQ_EXPORT_SAVE = 0x5345;
+    private static final int REQ_IMPORT_SAVE = 0x5349;
+    private static final int MAX_DLL_BYTES = 32 * 1024 * 1024;
+
+    public static native boolean validLossless(byte[] data);
+    public static native void losslessImported();
+
+    private final Activity activity;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private volatile boolean busy;
+
+    public PokiBridge(Activity activity) {
+        this.activity = activity;
+    }
+
+    public void openLossless() {
+        activity.runOnUiThread(() -> {
+            if (busy || activity.isFinishing() || activity.isDestroyed()) return;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                busy = true;
+                activity.startActivityForResult(intent, REQ_LOSSLESS);
+            } catch (RuntimeException e) {
+                busy = false;
+                toast("No document picker is available.");
+            }
+        });
+    }
+
+    public void exportSave() {
+        activity.runOnUiThread(() -> {
+            if (busy || activity.isFinishing() || activity.isDestroyed()) return;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_TITLE, "PokiNative-save.zip");
+            try {
+                busy = true;
+                activity.startActivityForResult(intent, REQ_EXPORT_SAVE);
+            } catch (RuntimeException e) {
+                busy = false;
+                toast("No document picker is available.");
+            }
+        });
+    }
+
+    public void importSave() {
+        activity.runOnUiThread(() -> {
+            if (busy || activity.isFinishing() || activity.isDestroyed()) return;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                busy = true;
+                activity.startActivityForResult(intent, REQ_IMPORT_SAVE);
+            } catch (RuntimeException e) {
+                busy = false;
+                toast("No document picker is available.");
+            }
+        });
+    }
+
+    public void openAudioOutput() {
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            AudioManager am = (AudioManager) activity.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) { toast("Audio service unavailable."); return; }
+            AudioDeviceInfo[] devs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+            List<AudioDeviceInfo> list = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            for (AudioDeviceInfo d : devs) {
+                if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) continue;
+                list.add(d);
+                CharSequence pn = d.getProductName();
+                labels.add((pn != null ? pn.toString() : "Output") + " (" + deviceTypeName(d.getType()) + ")");
+            }
+            if (list.isEmpty()) { toast("No audio output devices found."); return; }
+            new AlertDialog.Builder(activity)
+                .setTitle("Audio Output")
+                .setItems(labels.toArray(new String[0]), (dlg, which) -> {
+                    AudioDeviceInfo chosen = list.get(which);
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        boolean ok = am.setCommunicationDevice(chosen);
+                        toast(ok ? ("Audio: " + labels.get(which)) : "Selected: " + labels.get(which));
+                    } else {
+                        toast("Audio: " + labels.get(which));
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+        });
+    }
+
+    private static String deviceTypeName(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: return "Speaker";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES: return "Wired";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: return "Bluetooth";
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_HEADSET: return "USB";
+            case AudioDeviceInfo.TYPE_HDMI: return "HDMI";
+            default: return "Audio";
+        }
+    }
+
+    public void setGpuTurbo(final boolean on) {
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            try {
+                activity.getWindow().setSustainedPerformanceMode(on);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public void tapHaptic() {
+        try {
+            Vibrator v = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                v.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public int getBatteryPct() {
+        try {
+            BatteryManager bm = (BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+            if (bm != null) return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    public boolean onActivityResult(int request, int code, Intent data) {
+        if (request != REQ_LOSSLESS && request != REQ_EXPORT_SAVE && request != REQ_IMPORT_SAVE) return false;
+        Uri uri = (code == Activity.RESULT_OK && data != null) ? data.getData() : null;
+        if (uri == null) { busy = false; return true; }
+        if (request == REQ_LOSSLESS) worker.execute(() -> doImportLossless(uri));
+        else if (request == REQ_EXPORT_SAVE) worker.execute(() -> doExportSave(uri));
+        else worker.execute(() -> doImportSave(uri));
+        return true;
+    }
+
+    private void doImportLossless(Uri uri) {
+        File tmp = null;
+        String message = "Unable to import Lossless.dll.";
+        try {
+            File dir = activity.getExternalFilesDir(null);
+            if (dir == null) throw new IOException("no game files folder");
+            tmp = File.createTempFile(".lossless-", ".tmp", dir);
+            try (InputStream in = activity.getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                if (in == null) throw new IOException("unreadable document");
+                byte[] buf = new byte[65536];
+                int total = 0, count;
+                while ((count = in.read(buf)) != -1) {
+                    if (count > MAX_DLL_BYTES - total) throw new IOException("DLL exceeds 32 MiB limit");
+                    out.write(buf, 0, count);
+                    total += count;
+                }
+                out.getFD().sync();
+            }
+            if (!validLossless(Files.readAllBytes(tmp.toPath()))) {
+                message = "This file is not a supported Lossless.dll.";
+                throw new IOException("unsupported shader resources");
+            }
+            Os.rename(tmp.getAbsolutePath(), new File(dir, "Lossless.dll").getAbsolutePath());
+            losslessImported();
+            message = "Lossless.dll imported!";
+        } catch (Exception e) {
+            android.util.Log.w("poki-bridge", "Lossless.dll import failed", e);
+        } finally {
+            if (tmp != null) tmp.delete();
+            busy = false;
+            toast(message);
+        }
+    }
+
+    private File resolveSaveRoot(File base) {
+        File pSave = new File(base, "profile/save");
+        if (pSave.isDirectory()) return pSave;
+        File p = new File(base, "profile");
+        if (p.isDirectory()) return p;
+        return new File(base, "profile/save");
+    }
+
+    private void doExportSave(Uri uri) {
+        String message = "Unable to export save.";
+        try {
+            File dir = activity.getExternalFilesDir(null);
+            if (dir == null) throw new IOException("no game files folder");
+            File saveDir = resolveSaveRoot(dir);
+            if (!saveDir.isDirectory()) throw new IOException("no save folder yet");
+            int count = 0;
+            try (ZipOutputStream zos = new ZipOutputStream(activity.getContentResolver().openOutputStream(uri))) {
+                count = zipDir(saveDir, saveDir, zos);
+            }
+            message = count > 0 ? ("Exported " + count + " save files.") : "Save folder is empty.";
+        } catch (Exception e) {
+            android.util.Log.w("poki-bridge", "Save export failed", e);
+        } finally {
+            busy = false;
+            toast(message);
+        }
+    }
+
+    private int zipDir(File root, File cur, ZipOutputStream zos) throws IOException {
+        File[] files = cur.listFiles();
+        if (files == null) return 0;
+        int n = 0;
+        byte[] buf = new byte[32768];
+        for (File f : files) {
+            if (f.isDirectory()) {
+                n += zipDir(root, f, zos);
+            } else if (f.isFile()) {
+                String rel = root.toPath().relativize(f.toPath()).toString().replace('\\', '/');
+                zos.putNextEntry(new ZipEntry(rel));
+                try (FileInputStream fis = new FileInputStream(f)) {
+                    int r;
+                    while ((r = fis.read(buf)) != -1) zos.write(buf, 0, r);
+                }
+                zos.closeEntry();
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private void doImportSave(Uri uri) {
+        String message = "Unable to import save.";
+        try {
+            File dir = activity.getExternalFilesDir(null);
+            if (dir == null) throw new IOException("no game files folder");
+            File saveDir = resolveSaveRoot(dir);
+            saveDir.mkdirs();
+            String canonicalRoot = saveDir.getCanonicalPath() + File.separator;
+            int count = 0;
+            try (InputStream in = activity.getContentResolver().openInputStream(uri);
+                 ZipInputStream zis = new ZipInputStream(in)) {
+                ZipEntry ze;
+                byte[] buf = new byte[32768];
+                while ((ze = zis.getNextEntry()) != null) {
+                    if (ze.isDirectory()) continue;
+                    File out = new File(saveDir, ze.getName());
+                    if (!out.getCanonicalPath().startsWith(canonicalRoot)) continue;
+                    File parent = out.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                        int r;
+                        while ((r = zis.read(buf)) != -1) fos.write(buf, 0, r);
+                    }
+                    count++;
+                }
+            }
+            message = count > 0 ? ("Imported " + count + " save files. Restart to load.") : "No save files in archive.";
+        } catch (Exception e) {
+            android.util.Log.w("poki-bridge", "Save import failed", e);
+        } finally {
+            busy = false;
+            toast(message);
+        }
+    }
+
+    private void toast(String text) {
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed())
+                Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+        });
+    }
+
+    public void close() {
+        worker.shutdownNow();
+    }
+}
+''', encoding="utf-8")
         pkg_dir = java_src / Path(*args.package.split("."))
         pkg_dir.mkdir(parents=True, exist_ok=True)
         (pkg_dir / "PokiActivity.java").write_text(f'''package {args.package};
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
 import org.libsdl.app.SDLActivity;
+import org.pokinative.bridge.PokiBridge;
 
 public class PokiActivity extends SDLActivity {{
+    private PokiBridge bridge;
+
     @Override
     protected String[] getLibraries() {{
         return new String[] {{ "SDL3", "main" }};
@@ -143,9 +458,30 @@ public class PokiActivity extends SDLActivity {{
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
+        bridge = new PokiBridge(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemUi();
     }}
+
+    @Override
+    protected void onDestroy() {{
+        if (bridge != null) bridge.close();
+        super.onDestroy();
+    }}
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
+        if (bridge != null && bridge.onActivityResult(requestCode, resultCode, data)) return;
+        super.onActivityResult(requestCode, resultCode, data);
+    }}
+
+    public void openLossless() {{ if (bridge != null) bridge.openLossless(); }}
+    public void exportSave() {{ if (bridge != null) bridge.exportSave(); }}
+    public void importSave() {{ if (bridge != null) bridge.importSave(); }}
+    public void openAudioOutput() {{ if (bridge != null) bridge.openAudioOutput(); }}
+    public void setGpuTurbo(boolean on) {{ if (bridge != null) bridge.setGpuTurbo(on); }}
+    public void tapHaptic() {{ if (bridge != null) bridge.tapHaptic(); }}
+    public int getBatteryPct() {{ return bridge != null ? bridge.getBatteryPct() : -1; }}
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {{

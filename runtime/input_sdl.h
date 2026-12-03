@@ -29,6 +29,10 @@ typedef struct {
 } TouchControl;
 
 int input_sdl_touch_enabled(void);
+int input_sdl_touch_opacity(void);
+int input_sdl_touch_editing(void);
+void input_sdl_touch_set_editing(int on);
+void input_sdl_touch_reset_layout(void);
 int input_sdl_touch_layout(float w, float h, TouchControl *out, int max);
 void input_sdl_touch_poll(uint64_t *buttons, int32_t sl[2], int32_t sr[2],
                           int32_t *lx_out, int32_t *ly_out, int32_t *rx_out, int32_t *ry_out);
