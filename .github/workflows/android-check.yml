@@ -71,8 +71,8 @@ jobs:
           sdkmgr.chmod(0o755)
           p = subprocess.Popen([str(sdkmgr), f"--sdk_root={SDK}", "--licenses"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
           p.communicate("y\n" * 20)
-          if not (SDK / "platforms" / f"android-{API}").is_dir() or not (SDK / "build-tools" / "34.0.0").is_dir():
-              subprocess.run([str(sdkmgr), f"--sdk_root={SDK}", f"platforms;android-{API}", "build-tools;34.0.0"], check=True)
+          if not (SDK / "platforms" / "android-34").is_dir() or not (SDK / "build-tools" / "34.0.0").is_dir():
+              subprocess.run([str(sdkmgr), f"--sdk_root={SDK}", "platforms;android-34", "build-tools;34.0.0"], check=True)
 
           tc = NDK / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
           DEPS.mkdir(parents=True, exist_ok=True)
