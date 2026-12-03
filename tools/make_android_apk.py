@@ -602,7 +602,10 @@ public class PokiActivity extends SDLActivity {{
         classes = td / "classes"
         classes.mkdir()
         jfiles = sorted(java_src.rglob("*.java"))
-        run(["javac", "-source", "8", "-target", "8", "-classpath", android_jar, "-d", classes, *jfiles])
+        javac_bin = "/usr/lib/jvm/java-17-openjdk-amd64/bin/javac"
+        if not Path(javac_bin).is_file():
+            javac_bin = "javac"
+        run([javac_bin, "-source", "11", "-target", "11", "-classpath", android_jar, "-d", classes, *jfiles])
         dex_dir = td / "dex"
         dex_dir.mkdir()
         cfiles = sorted(classes.rglob("*.class"))

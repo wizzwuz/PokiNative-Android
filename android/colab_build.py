@@ -487,9 +487,9 @@ accept_proc = subprocess.Popen([str(sdkmanager), f"--sdk_root={SDK_DIR}", "--lic
                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
 accept_proc.communicate(input="y\n" * 20)
 
-if not (SDK_DIR / "platforms" / "android-34").is_dir() or not (SDK_DIR / "build-tools" / "34.0.0").is_dir():
-    run_cmd([str(sdkmanager), f"--sdk_root={SDK_DIR}", "platforms;android-34", "build-tools;34.0.0"],
-            desc="Downloading Android 34 platform & build-tools...")
+if not (SDK_DIR / "platforms" / "android-34").is_dir() or not (SDK_DIR / "build-tools" / "35.0.0").is_dir():
+    run_cmd([str(sdkmanager), f"--sdk_root={SDK_DIR}", "platforms;android-34", "build-tools;35.0.0"],
+            desc="Downloading Android 34 platform & build-tools 35.0.0...")
 
 tc_bin = NDK_DIR / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
 cc = tc_bin / f"aarch64-linux-android{API_LEVEL}-clang"

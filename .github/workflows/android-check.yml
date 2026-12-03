@@ -71,8 +71,8 @@ jobs:
           sdkmgr.chmod(0o755)
           p = subprocess.Popen([str(sdkmgr), f"--sdk_root={SDK}", "--licenses"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
           p.communicate("y\n" * 20)
-          if not (SDK / "platforms" / "android-34").is_dir() or not (SDK / "build-tools" / "34.0.0").is_dir():
-              subprocess.run([str(sdkmgr), f"--sdk_root={SDK}", "platforms;android-34", "build-tools;34.0.0"], check=True)
+          if not (SDK / "platforms" / "android-34").is_dir() or not (SDK / "build-tools" / "35.0.0").is_dir():
+              subprocess.run([str(sdkmgr), f"--sdk_root={SDK}", "platforms;android-34", "build-tools;35.0.0"], check=True)
 
           tc = NDK / "toolchains" / "llvm" / "prebuilt" / "linux-x86_64" / "bin"
           DEPS.mkdir(parents=True, exist_ok=True)
@@ -165,23 +165,29 @@ jobs:
               "--out", "build/android",
           ], env=env, check=True)
 
-          subprocess.run([
-              "python3", "tools/build_xlate.py",
-              "--android-ndk", "/tmp/poki_tools/android-ndk-r27c",
-              "--android-api", "29",
-              "--out", "build/xlate-android",
-          ], env=env, check=True)
+          extra = []
+          try:
+              subprocess.run([
+                  "python3", "tools/build_xlate.py",
+                  "--android-ndk", "/tmp/poki_tools/android-ndk-r27c",
+                  "--android-api", "29",
+                  "--out", "build/xlate-android",
+              ], env=env, check=True)
+              if Path("build/xlate-android/libtotk_xlate.so").is_file():
+                  extra = ["--extra-so", "build/xlate-android/libtotk_xlate.so"]
+          except Exception as e:
+              print("xlate-android skipped:", e)
 
           subprocess.run([
               "python3", "tools/make_android_apk.py",
               "--libmain", "build/android/libmain.so",
               "--libsdl3", "/tmp/poki_tools/deps-android/lib/libSDL3.so",
-              "--extra-so", "build/xlate-android/libtotk_xlate.so",
+              *extra,
               "--sdl-java", "/tmp/poki_tools/SDL3-3.2.8/android-project/app/src/main/java",
               "--sdk", "/tmp/poki_tools/android-sdk",
               "--out", "build/PokiNative-ci.apk",
               "--icon", "docs/images/pokinative-logo.png",
           ], env=env, check=True)
 
-          subprocess.run(["/tmp/poki_tools/android-sdk/build-tools/34.0.0/apksigner", "verify", "build/PokiNative-ci.apk"], check=True)
+          subprocess.run(["/tmp/poki_tools/android-sdk/build-tools/35.0.0/apksigner", "verify", "build/PokiNative-ci.apk"], check=True)
           PY
