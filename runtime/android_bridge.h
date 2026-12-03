@@ -9,6 +9,7 @@ extern "C" {
 // All functions are safe no-ops on non-Android platforms.
 int  android_bridge_available(void);
 void android_open_lossless_picker(void);
+void android_open_driver_picker(void);
 void android_export_save(void);
 void android_import_save(void);
 void android_open_audio_picker(void);

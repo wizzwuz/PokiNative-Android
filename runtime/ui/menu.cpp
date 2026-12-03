@@ -856,6 +856,19 @@ static void tab_screen(float scale) {
     if (ImGui::Button("Import Lossless.dll...", ImVec2(-1.0f, 0.0f))) {
         android_open_lossless_picker();
     }
+    and_heading("Custom Vulkan Driver (Restart)");
+    {
+        const char *drv = cfg_get("TOTK_VK_DRIVER");
+        const char *base = (drv && *drv) ? (strrchr(drv, '/') ? strrchr(drv, '/') + 1 : drv) : "System Default";
+        ImGui::Text("Current: %s", base);
+        if (ImGui::Button("Import Vulkan Driver (.so / .zip)...", ImVec2(-1.0f, 0.0f))) {
+            android_open_driver_picker();
+        }
+        if (drv && *drv && ImGui::Button("Use System Default Driver", ImVec2(-1.0f, 0.0f))) {
+            cfg_set("TOTK_VK_DRIVER", "");
+            opt_save_soon();
+        }
+    }
     and_heading("HUD Counter & Style");
     and_row_toggle("Show FPS", "fps");
     and_row_toggle("Show SoC Temp", "soc");
@@ -945,9 +958,9 @@ static void tab_controls(float scale) {
     and_toggle("Show Touch Gamepad", "TOTK_TOUCH_OVERLAY", "1");
     and_slider_int("Gamepad Opacity", "TOTK_TOUCH_OPACITY", 10, 100, 5, 60, "%d %%");
     {
-        static const char *const zv[] = {"circles", "halves"};
-        static const char *const zn[] = {"Circles", "Screen halves"};
-        and_choice("Stick Touch Area", "TOTK_TOUCH_STICK_ZONE", zv, zn, 2);
+        static const char *const zv[] = {"circles", "halves", "right_anywhere"};
+        static const char *const zn[] = {"Circles", "Screen halves", "Right stick anywhere"};
+        and_choice("Stick Touch Area", "TOTK_TOUCH_STICK_ZONE", zv, zn, 3);
     }
     and_toggle("Tap Haptics", "TOTK_TOUCH_HAPTICS", "1");
     and_toggle("Snap to Grid (Editor)", "TOTK_TOUCH_GRID", "0");

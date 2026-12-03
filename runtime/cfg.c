@@ -86,6 +86,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"PERF_COLOR", "display"}, {"PERF_OUTLINE", "display"}, {"PERF_SIZE", "display"},
     {"GPU_TURBO", "performance"}, {"TOUCH_OVERLAY", "input"}, {"TOUCH_OPACITY", "input"},
     {"TOUCH_GRID", "input"}, {"TOUCH_STICK_ZONE", "input"}, {"TOUCH_HAPTICS", "input"},
+    {"VK_DRIVER", "display"},
     {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"},
     {"WB_FENCE_LIMIT", "diagnostics"}, {"WB_EXACT", "diagnostics"},
 };
@@ -110,8 +111,8 @@ static const CfgMeta metas[] = {
     {"PERF_SIZE", "normal", "small|normal|large|xl", LIVE},
     {"GPU_TURBO", "0", "0|1", LIVE},
     {"TOUCH_OVERLAY", "1", "0|1", LIVE}, {"TOUCH_OPACITY", "60", "10..100", LIVE},
-    {"TOUCH_GRID", "0", "0|1", LIVE}, {"TOUCH_STICK_ZONE", "circles", "circles|halves", LIVE},
-    {"TOUCH_HAPTICS", "1", "0|1", LIVE},
+    {"TOUCH_GRID", "0", "0|1", LIVE}, {"TOUCH_STICK_ZONE", "circles", "circles|halves|right_anywhere", LIVE},
+    {"TOUCH_HAPTICS", "1", "0|1", LIVE}, {"VK_DRIVER", "", NULL, RESTART},
     {"AO", "0", "0|1|2|3", RESTART}, {"INDIRECT_LIGHT", "0", "0|1|2|3", RESTART},
     {"ASPECT", "fit", "fit|stretch", LIVE}, {"FOV", "100", "70..140", LIVE},
     {"SHADOW_RES", "0", "0|off|2048|3072|4096", RESTART}, {"LIGHTING_HALF", "0", "0|1", RESTART},   // resolution.c res_shadow_init; 0: the game's own (1024)

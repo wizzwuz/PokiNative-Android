@@ -225,10 +225,30 @@ static void window_main(void *arg) {
     if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
     // SDL's Vulkan queries need its Vulkan loader, which a window would load at creation: the instance and the device
     // are made before the window.
-    else if (!SDL_Vulkan_LoadLibrary(vk_drv && *vk_drv ? vk_drv : NULL)) {
-        rt_log("gfx: SDL cannot load Vulkan (%s)", SDL_GetError());
-        g_video_ok = 0;
-    } else {
+    else {
+        int vk_loaded = 0;
+        if (vk_drv && *vk_drv) {
+            vk_loaded = SDL_Vulkan_LoadLibrary(vk_drv);
+#ifdef __ANDROID__
+            if (!vk_loaded && vk_drv[0] != '/') {
+                char drv_path[PLAT_PATH_MAX * 2];
+                snprintf(drv_path, sizeof drv_path, "%s/%s", plat_android_data_dir(), vk_drv);
+                vk_loaded = SDL_Vulkan_LoadLibrary(drv_path);
+            }
+            if (!vk_loaded) {
+                rt_log("gfx: custom Vulkan driver '%s' failed (%s); falling back to system", vk_drv, SDL_GetError());
+                vk_loaded = SDL_Vulkan_LoadLibrary(NULL);
+            }
+#endif
+        } else {
+            vk_loaded = SDL_Vulkan_LoadLibrary(NULL);
+        }
+        if (!vk_loaded) {
+            rt_log("gfx: SDL cannot load Vulkan (%s)", SDL_GetError());
+            g_video_ok = 0;
+        }
+    }
+    if (g_video_ok) {
         g_ev_base = SDL_RegisterEvents(EV_COUNT);
         rt_log("gfx: SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
                SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver());

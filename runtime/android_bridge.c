@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "cfg.h"
 #include "vk_lsfg.h"
 
 static void call_activity_void(const char *name, const char *sig) {
@@ -26,6 +27,7 @@ int android_bridge_available(void) {
 }
 
 void android_open_lossless_picker(void) { call_activity_void("openLossless", "()V"); }
+void android_open_driver_picker(void)   { call_activity_void("openDriver", "()V"); }
 void android_export_save(void)          { call_activity_void("exportSave", "()V"); }
 void android_import_save(void)          { call_activity_void("importSave", "()V"); }
 void android_open_audio_picker(void)    { call_activity_void("openAudioOutput", "()V"); }
@@ -111,9 +113,21 @@ JNIEXPORT void JNICALL Java_org_pokinative_bridge_PokiBridge_losslessImported(JN
     vk_lsfg_force_repoll();
 }
 
+JNIEXPORT void JNICALL Java_org_pokinative_bridge_PokiBridge_driverImported(JNIEnv *e, jclass cls, jstring jpath) {
+    (void)cls;
+    if (!jpath) return;
+    const char *p = (*e)->GetStringUTFChars(e, jpath, NULL);
+    if (p && *p) {
+        cfg_set("TOTK_VK_DRIVER", p);
+        cfg_save();
+    }
+    if (p) (*e)->ReleaseStringUTFChars(e, jpath, p);
+}
+
 #else
 int  android_bridge_available(void) { return 0; }
 void android_open_lossless_picker(void) {}
+void android_open_driver_picker(void) {}
 void android_export_save(void) {}
 void android_import_save(void) {}
 void android_open_audio_picker(void) {}

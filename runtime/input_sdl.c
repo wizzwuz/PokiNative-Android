@@ -239,7 +239,7 @@ void ikb_mouse_take(int32_t *dx, int32_t *dy) {
 #ifdef __ANDROID__
 // ---- Android on-screen touch gamepad + layout editor
 enum { TOUCH_MAX_FINGERS = 10, TOUCH_CTL_MAX = 17 };
-typedef struct { SDL_FingerID id; int idx; float x, y; } TouchFinger;
+typedef struct { SDL_FingerID id; int idx; float x, y; float down_x, down_y; int float_origin; } TouchFinger;
 static TouchFinger tfingers[TOUCH_MAX_FINGERS];
 static volatile uint64_t touch_buttons_held;
 static volatile int32_t touch_lx, touch_ly, touch_rx, touch_ry;
@@ -365,7 +365,9 @@ static void touch_recompute(const TouchControl *ctls, int nctl) {
         if (c->kind == 0) {
             b |= 1ull << c->bit;
         } else if (c->kind == 1 || c->kind == 2) {
-            float dx = tfingers[i].x - c->x, dy = tfingers[i].y - c->y;
+            float ox = tfingers[i].float_origin ? tfingers[i].down_x : c->x;
+            float oy = tfingers[i].float_origin ? tfingers[i].down_y : c->y;
+            float dx = tfingers[i].x - ox, dy = tfingers[i].y - oy;
             float dist = sqrtf(dx * dx + dy * dy);
             float scale = dist > c->r ? c->r / dist : 1.0f;
             int32_t sx = (int32_t)(dx * scale / c->r * 32767.0f);
@@ -381,7 +383,8 @@ static void touch_recompute(const TouchControl *ctls, int nctl) {
     __atomic_store_n(&touch_ry, ry, __ATOMIC_RELAXED);
 }
 
-static int touch_hit(const TouchControl *ctls, int nctl, float px, float py, float w, int pad_on, int halves) {
+static int touch_hit(const TouchControl *ctls, int nctl, float px, float py, float w, int pad_on, int zone_mode, int *float_origin) {
+    *float_origin = 0;
     int best = -1;
     float best_d2 = 1e30f;
     for (int i = 0; i < nctl; i++) {
@@ -391,10 +394,13 @@ static int touch_hit(const TouchControl *ctls, int nctl, float px, float py, flo
         float d2 = dx * dx + dy * dy;
         if (d2 <= r * r && d2 < best_d2) best = i, best_d2 = d2;
     }
-    if (best < 0 && pad_on && halves) {
-        int stick_kind = px < w * 0.5f ? 1 : 2;
+    if (best < 0 && pad_on && zone_mode > 0) {
+        int stick_kind = zone_mode == 2 ? 2 : (px < w * 0.5f ? 1 : 2);
         for (int i = 0; i < nctl; i++) {
-            if (ctls[i].kind == stick_kind) return i;
+            if (ctls[i].kind == stick_kind) {
+                *float_origin = 1;
+                return i;
+            }
         }
     }
     return best;
@@ -424,7 +430,8 @@ static void touch_event(const SDL_Event *e) {
         }
         plat_mutex_lock(&touch_lock);
         if (e->type == SDL_EVENT_FINGER_DOWN && touch_drag_idx < 0) {
-            int idx = touch_hit(ctls, nctl, px, py, (float)iw, 1, 0);
+            int dummy = 0;
+            int idx = touch_hit(ctls, nctl, px, py, (float)iw, 1, 0, &dummy);
             if (idx >= 0) {
                 touch_drag_idx = idx;
                 touch_drag_finger = e->tfinger.fingerID;
@@ -454,13 +461,14 @@ static void touch_event(const SDL_Event *e) {
 
     int pad_on = input_sdl_touch_enabled();
     const char *zone = cfg_get("TOTK_TOUCH_STICK_ZONE");
-    int halves = zone && strcmp(zone, "halves") == 0;
+    int zone_mode = (zone && strcmp(zone, "right_anywhere") == 0) ? 2 : (zone && strcmp(zone, "halves") == 0) ? 1 : 0;
     const char *hap = cfg_get("TOTK_TOUCH_HAPTICS");
     int haptics = !hap || !*hap || strcmp(hap, "0") != 0;
     int toggle = 0, tapped = 0;
     plat_mutex_lock(&touch_lock);
     if (e->type == SDL_EVENT_FINGER_DOWN) {
-        int idx = touch_hit(ctls, nctl, px, py, (float)iw, pad_on, halves);
+        int float_orig = 0;
+        int idx = touch_hit(ctls, nctl, px, py, (float)iw, pad_on, zone_mode, &float_orig);
         if (idx >= 0 && ctls[idx].kind == 3) {
             toggle = 1;
             tapped = 1;
@@ -468,7 +476,7 @@ static void touch_event(const SDL_Event *e) {
             tapped = 1;
             for (int i = 0; i < TOUCH_MAX_FINGERS; i++) {
                 if (!tfingers[i].id) {
-                    tfingers[i] = (TouchFinger){e->tfinger.fingerID, idx, px, py};
+                    tfingers[i] = (TouchFinger){e->tfinger.fingerID, idx, px, py, px, py, float_orig};
                     break;
                 }
             }

@@ -161,10 +161,13 @@ public final class PokiBridge {
     private static final int REQ_LOSSLESS = 0x4c53;
     private static final int REQ_EXPORT_SAVE = 0x5345;
     private static final int REQ_IMPORT_SAVE = 0x5349;
+    private static final int REQ_DRIVER = 0x4452;
     private static final int MAX_DLL_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_DRV_BYTES = 64 * 1024 * 1024;
 
     public static native boolean validLossless(byte[] data);
     public static native void losslessImported();
+    public static native void driverImported(String path);
 
     private final Activity activity;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -183,6 +186,22 @@ public final class PokiBridge {
             try {
                 busy = true;
                 activity.startActivityForResult(intent, REQ_LOSSLESS);
+            } catch (RuntimeException e) {
+                busy = false;
+                toast("No document picker is available.");
+            }
+        });
+    }
+
+    public void openDriver() {
+        activity.runOnUiThread(() -> {
+            if (busy || activity.isFinishing() || activity.isDestroyed()) return;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                busy = true;
+                activity.startActivityForResult(intent, REQ_DRIVER);
             } catch (RuntimeException e) {
                 busy = false;
                 toast("No document picker is available.");
@@ -295,13 +314,77 @@ public final class PokiBridge {
     }
 
     public boolean onActivityResult(int request, int code, Intent data) {
-        if (request != REQ_LOSSLESS && request != REQ_EXPORT_SAVE && request != REQ_IMPORT_SAVE) return false;
+        if (request != REQ_LOSSLESS && request != REQ_EXPORT_SAVE && request != REQ_IMPORT_SAVE && request != REQ_DRIVER) return false;
         Uri uri = (code == Activity.RESULT_OK && data != null) ? data.getData() : null;
         if (uri == null) { busy = false; return true; }
         if (request == REQ_LOSSLESS) worker.execute(() -> doImportLossless(uri));
+        else if (request == REQ_DRIVER) worker.execute(() -> doImportDriver(uri));
         else if (request == REQ_EXPORT_SAVE) worker.execute(() -> doExportSave(uri));
         else worker.execute(() -> doImportSave(uri));
         return true;
+    }
+
+    private void doImportDriver(Uri uri) {
+        File tmp = null;
+        String message = "Unable to import Vulkan driver.";
+        try {
+            File dir = activity.getExternalFilesDir(null);
+            if (dir == null) throw new IOException("no game files folder");
+            tmp = File.createTempFile(".driver-", ".tmp", dir);
+            try (InputStream in = activity.getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                if (in == null) throw new IOException("unreadable document");
+                byte[] buf = new byte[65536];
+                int total = 0, count;
+                while ((count = in.read(buf)) != -1) {
+                    if (count > MAX_DRV_BYTES - total) throw new IOException("Driver exceeds 64 MiB limit");
+                    out.write(buf, 0, count);
+                    total += count;
+                }
+                out.getFD().sync();
+            }
+            byte[] head = new byte[4];
+            try (FileInputStream fis = new FileInputStream(tmp)) {
+                if (fis.read(head) != 4) throw new IOException("empty file");
+            }
+            File dst = new File(dir, "custom_vk_driver.so");
+            if (head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F') {
+                Os.rename(tmp.getAbsolutePath(), dst.getAbsolutePath());
+                driverImported(dst.getAbsolutePath());
+                message = "Vulkan driver imported! Restart game to apply.";
+            } else if (head[0] == 'P' && head[1] == 'K') {
+                boolean found = false;
+                File extracted = File.createTempFile(".driver-so-", ".tmp", dir);
+                try (ZipInputStream zis = new ZipInputStream(new FileInputStream(tmp))) {
+                    ZipEntry ze;
+                    byte[] buf = new byte[65536];
+                    while ((ze = zis.getNextEntry()) != null) {
+                        if (ze.isDirectory()) continue;
+                        String n = ze.getName().toLowerCase();
+                        if (n.endsWith(".so")) {
+                            try (FileOutputStream fos = new FileOutputStream(extracted)) {
+                                int r;
+                                while ((r = zis.read(buf)) != -1) fos.write(buf, 0, r);
+                            }
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (!found) { extracted.delete(); throw new IOException("no .so inside zip"); }
+                Os.rename(extracted.getAbsolutePath(), dst.getAbsolutePath());
+                driverImported(dst.getAbsolutePath());
+                message = "Turnip/Vulkan driver extracted! Restart game to apply.";
+            } else {
+                message = "Unsupported file (select a .so or Turnip .zip).";
+            }
+        } catch (Exception e) {
+            android.util.Log.w("poki-bridge", "Driver import failed", e);
+        } finally {
+            if (tmp != null) tmp.delete();
+            busy = false;
+            toast(message);
+        }
     }
 
     private void doImportLossless(Uri uri) {
@@ -476,6 +559,7 @@ public class PokiActivity extends SDLActivity {{
     }}
 
     public void openLossless() {{ if (bridge != null) bridge.openLossless(); }}
+    public void openDriver() {{ if (bridge != null) bridge.openDriver(); }}
     public void exportSave() {{ if (bridge != null) bridge.exportSave(); }}
     public void importSave() {{ if (bridge != null) bridge.importSave(); }}
     public void openAudioOutput() {{ if (bridge != null) bridge.openAudioOutput(); }}
