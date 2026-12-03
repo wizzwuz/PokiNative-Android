@@ -9,6 +9,7 @@
 // It plays nothing yet; buffers come back as the host clock passes their length, so a game that waits for released
 // buffers keeps its timing.
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <SDL3/SDL.h>
