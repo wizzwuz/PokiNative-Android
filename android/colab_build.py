@@ -615,6 +615,9 @@ env["PATH"] = f"{DOTNET_DIR}:{env.get('PATH', '')}"
 env["DOTNET_ROOT"] = str(DOTNET_DIR)
 env["ANDROID_NDK_ROOT"] = str(NDK_DIR)
 
+if not (repo / "toolchain" / "hactool" / "hactool").is_file():
+    run_cmd([py, "tools/build_hactool.py"], cwd=repo, env=env, desc="Building hactool...")
+
 run_cmd([py, "tools/extract.py"], cwd=repo, env=env, desc="Extracting Program NCA & ExeFS...")
 
 fonts_cmd = [py, "tools/extract_fonts.py"] + (["--firmware", str(fw_arg)] if fw_arg else [])
