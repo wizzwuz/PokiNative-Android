@@ -431,7 +431,7 @@ run_cmd(["apt-get", "update", "-qq"], desc="Updating apt package database...")
 run_cmd(["apt-get", "install", "-y", "-qq", *apt_pkgs], desc="Installing C++ build tools...")
 
 py = sys.executable
-pip_pkgs = ["pycryptodome", "zstandard", "pillow", "ninja"]
+pip_pkgs = ["pycryptodome", "zstandard", "pillow", "ninja", "pyooz", "lz4", "cryptography", "numpy"]
 run_cmd([py, "-m", "pip", "install", "-q", *pip_pkgs], desc="Installing Python cryptography & compression libs...")
 
 DOTNET_DIR = TOOLS_DIR / "dotnet"
