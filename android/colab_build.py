@@ -618,20 +618,39 @@ env["ANDROID_NDK_ROOT"] = str(NDK_DIR)
 if not (repo / "toolchain" / "hactool" / "hactool").is_file():
     run_cmd([py, "tools/build_hactool.py"], cwd=repo, env=env, desc="Building hactool...")
 
-run_cmd([py, "tools/extract.py"], cwd=repo, env=env, desc="Extracting Program NCA & ExeFS...")
+if not (repo / "game" / "extracted" / "update" / "exefs" / "main").is_file() or not (repo / "game" / "extracted" / "update" / "exefs" / "main.npdm").is_file():
+    run_cmd([py, "tools/extract.py"], cwd=repo, env=env, desc="Extracting Program NCA & ExeFS...")
+else:
+    layout.log("Cached: ExeFS already extracted (skipping extract.py)")
 
-fonts_cmd = [py, "tools/extract_fonts.py"] + (["--firmware", str(fw_arg)] if fw_arg else [])
-run_cmd(fonts_cmd, cwd=repo, env=env, desc="Extracting shared system fonts...")
-run_cmd([py, "tools/extract_romfs.py"], cwd=repo, env=env, desc="Merging Base + Update 4.0.0 RomFS (this takes a few minutes)...")
-run_cmd([py, "tools/extract_dlc.py"], cwd=repo, env=env, desc="Extracting DLC RomFS...")
+fonts_dir = repo / "game" / "firmware" / "shared-fonts"
+if not fonts_dir.is_dir() or len(list(fonts_dir.glob("*"))) < 6:
+    fonts_cmd = [py, "tools/extract_fonts.py"] + (["--firmware", str(fw_arg)] if fw_arg else [])
+    run_cmd(fonts_cmd, cwd=repo, env=env, desc="Extracting shared system fonts...")
+else:
+    layout.log("Cached: shared-fonts already extracted (skipping extract_fonts.py)")
+
+if not (repo / "game" / "romfs" / "romfs.bin").is_file() or not (repo / "game" / "romfs" / "index.json").is_file():
+    run_cmd([py, "tools/extract_romfs.py"], cwd=repo, env=env, desc="Merging Base + Update 4.0.0 RomFS (this takes a few minutes)...")
+else:
+    layout.log("Cached: RomFS already merged (skipping extract_romfs.py)")
+
+dlc_dir = repo / "game" / "dlc"
+if dlc_files and (not dlc_dir.is_dir() or not any(dlc_dir.iterdir())):
+    run_cmd([py, "tools/extract_dlc.py"], cwd=repo, env=env, desc="Extracting DLC RomFS...")
+else:
+    layout.log("Cached/Empty: skipping extract_dlc.py")
 
 ui_dst = repo / "game" / "ui_patch.txt"
 if not ui_dst.is_file():
     shutil.copy2(repo / "tools" / "data" / "ui_patch_violet_4.0.0.txt", ui_dst)
 
-run_cmd([py, "tools/fps_patches.py"], cwd=repo, env=env, desc="Applying FPS & physics patches...")
-run_cmd([py, "tools/sv_host_targets.py"], cwd=repo, env=env, desc="Configuring render targets...")
-run_cmd([py, "tools/lift.py", "--patches", "build/sv_host_targets.txt", "--gen-only"], cwd=repo, env=env, desc="Lifting Switch AArch64 code to C...")
+if not (repo / "generated" / "main" / "manifest.json").is_file() or not (repo / "build" / "sv_host_targets.txt").is_file():
+    run_cmd([py, "tools/fps_patches.py"], cwd=repo, env=env, desc="Applying FPS & physics patches...")
+    run_cmd([py, "tools/sv_host_targets.py"], cwd=repo, env=env, desc="Configuring render targets...")
+    run_cmd([py, "tools/lift.py", "--patches", "build/sv_host_targets.txt", "--gen-only"], cwd=repo, env=env, desc="Lifting Switch AArch64 code to C...")
+else:
+    layout.log("Cached: lifted C files already exist (preserving timestamps so compiled .o files are reused)")
 
 # ------------------------------------------------------------------------------
 # 5/6 Compiling Native Binary & Prebuilding Shaders
@@ -653,23 +672,33 @@ extra_sos = []
 shader_cache_dir = android_out / "shader-cache"
 xlate_id_val = ""
 if PREBUILD_SHADERS:
-    run_cmd([py, "tools/build_xlate.py"], cwd=repo, env=env, desc="Building host shader translator...")
     xlate_host = repo / "build" / "xlate" / "totk_xlate"
-    xlate_id_val = (repo / "build" / "xlate" / "totk_xlate.id").read_text(encoding="ascii").strip()
-    sh_cmd = [
-        py, "tools/android_prebuild_shaders.py",
-        "--romfs", str(repo / "game" / "romfs"),
-        "--xlate", str(xlate_host),
-        "--out", str(shader_cache_dir),
-        "--jobs", str(jobs),
-    ]
-    if SOFTFLOAT64_SHADERS:
-        sh_cmd.append("--softfloat64")
-    run_cmd(sh_cmd, cwd=repo, env=env, desc="Translating Switch BNSH shaders to Vulkan SPIR-V...")
+    xlate_id_file = repo / "build" / "xlate" / "totk_xlate.id"
+    if not xlate_host.is_file() or not xlate_id_file.is_file():
+        run_cmd([py, "tools/build_xlate.py"], cwd=repo, env=env, desc="Building host shader translator...")
+    xlate_id_val = xlate_id_file.read_text(encoding="ascii").strip()
+    sf64_flag = "1" if SOFTFLOAT64_SHADERS else "0"
+    cached_id = (shader_cache_dir / "totk_xlate.id").read_text(encoding="ascii").strip() if (shader_cache_dir / "totk_xlate.id").is_file() else ""
+    cached_sf64 = (shader_cache_dir / ".softfloat64").read_text(encoding="ascii").strip() if (shader_cache_dir / ".softfloat64").is_file() else ""
+    if (shader_cache_dir / "shader-cache.pack").is_file() and (shader_cache_dir / "shader-prepared.bin").is_file() and cached_id == xlate_id_val and cached_sf64 == sf64_flag:
+        layout.log("Cached: shader-cache.pack already built (skipping android_prebuild_shaders.py)")
+    else:
+        sh_cmd = [
+            py, "tools/android_prebuild_shaders.py",
+            "--romfs", str(repo / "game" / "romfs"),
+            "--xlate", str(xlate_host),
+            "--out", str(shader_cache_dir),
+            "--jobs", str(jobs),
+        ]
+        if SOFTFLOAT64_SHADERS:
+            sh_cmd.append("--softfloat64")
+        run_cmd(sh_cmd, cwd=repo, env=env, desc="Translating Switch BNSH shaders to Vulkan SPIR-V...")
+        (shader_cache_dir / ".softfloat64").write_text(sf64_flag, encoding="ascii")
     try:
         android_xlate_dir = repo / "build" / "xlate-android"
-        run_cmd([py, "tools/build_xlate.py", "--android-ndk", str(NDK_DIR), "--android-api", str(API_LEVEL),
-                 "--out", str(android_xlate_dir)], cwd=repo, env=env, desc="Building on-device libtotk_xlate.so...")
+        if not (android_xlate_dir / "libtotk_xlate.so").is_file():
+            run_cmd([py, "tools/build_xlate.py", "--android-ndk", str(NDK_DIR), "--android-api", str(API_LEVEL),
+                     "--out", str(android_xlate_dir)], cwd=repo, env=env, desc="Building on-device libtotk_xlate.so...")
         if (android_xlate_dir / "libtotk_xlate.so").is_file():
             extra_sos.append(android_xlate_dir / "libtotk_xlate.so")
     except Exception as exc:
@@ -727,6 +756,10 @@ ini_lines = [
     f"NO_EXCLUSIVES = {1 if NO_EXCLUSIVES else 0}",
     f"NO_TRADE_EVO = {1 if NO_TRADE_EVO else 0}",
     f"PERF_OVERLAY = {PERF_OVERLAY}",
+]
+if driver_file and driver_file.is_file():
+    ini_lines.append(f"VK_DRIVER = {driver_file.name}")
+ini_lines += [
     "",
     "[language]",
     f"OPERATION_MODE = {OPERATION_MODE}",
@@ -750,15 +783,10 @@ ini_text = "\n".join(ini_lines) + "\n"
 
 env_lines = [
     "TOTK_SHADOW=1",
-    f"TOTK_TOUCH_OVERLAY={1 if TOUCH_OVERLAY else 0}",
     f"TOTK_MENU_LOCK={1 if MENU_LOCK else 0}",
-    f"TOTK_FRAMEGEN={1 if FRAMEGEN else 0}",
-    f"TOTK_GPU_TURBO={1 if GPU_TURBO else 0}",
 ]
 if xlate_id_val:
     env_lines.append(f"TOTK_XLATE_ID={xlate_id_val}")
-if driver_file and driver_file.is_file():
-    env_lines.append(f"TOTK_VK_DRIVER={driver_file.name}")
 env_text = "\n".join(env_lines) + "\n"
 
 # Package Data Zip (ZIP_STORED for fast extraction on Android)

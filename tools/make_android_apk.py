@@ -262,8 +262,13 @@ public final class PokiBridge {
                 .setItems(labels.toArray(new String[0]), (dlg, which) -> {
                     AudioDeviceInfo chosen = list.get(which);
                     if (Build.VERSION.SDK_INT >= 31) {
-                        boolean ok = am.setCommunicationDevice(chosen);
-                        toast(ok ? ("Audio: " + labels.get(which)) : "Selected: " + labels.get(which));
+                        try {
+                            java.lang.reflect.Method m = AudioManager.class.getMethod("setCommunicationDevice", AudioDeviceInfo.class);
+                            boolean ok = Boolean.TRUE.equals(m.invoke(am, chosen));
+                            toast(ok ? ("Audio: " + labels.get(which)) : "Selected: " + labels.get(which));
+                        } catch (Throwable ignored) {
+                            toast("Audio: " + labels.get(which));
+                        }
                     } else {
                         toast("Audio: " + labels.get(which));
                     }
@@ -459,7 +464,7 @@ public final class PokiBridge {
             if (f.isDirectory()) {
                 n += zipDir(root, f, zos);
             } else if (f.isFile()) {
-                String rel = root.toPath().relativize(f.toPath()).toString().replace('\\', '/');
+                String rel = root.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, '/');
                 zos.putNextEntry(new ZipEntry(rel));
                 try (FileInputStream fis = new FileInputStream(f)) {
                     int r;

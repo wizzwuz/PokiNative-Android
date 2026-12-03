@@ -25,6 +25,7 @@
 #include "input_sdl.h"
 #include "ui/menu.h"
 #include "vk.h"
+#include "android_bridge.h"
 #include "platform/platform.h"
 
 static SDL_Window *g_win;
@@ -219,6 +220,7 @@ static void window_main(void *arg) {
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    if (cfg_bool("TOTK_GPU_TURBO")) android_set_gpu_turbo(1);
 #endif
     const char *vk_drv = cfg_get("TOTK_VK_DRIVER");
     g_video_ok = SDL_Init(SDL_INIT_VIDEO);
