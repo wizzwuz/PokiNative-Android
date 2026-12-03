@@ -431,7 +431,7 @@ run_cmd(["apt-get", "update", "-qq"], desc="Updating apt package database...")
 run_cmd(["apt-get", "install", "-y", "-qq", *apt_pkgs], desc="Installing C++ build tools...")
 
 py = sys.executable
-pip_pkgs = ["pycryptodome", "zstandard", "pillow"]
+pip_pkgs = ["pycryptodome", "zstandard", "pillow", "ninja"]
 run_cmd([py, "-m", "pip", "install", "-q", *pip_pkgs], desc="Installing Python cryptography & compression libs...")
 
 DOTNET_DIR = TOOLS_DIR / "dotnet"
@@ -450,11 +450,15 @@ layout.subtask("Host system packages and .NET 10 SDK ready")
 # ------------------------------------------------------------------------------
 layout.start_stage("ndk", "Downloading Android NDK r27c & Native Libs")
 
-if not NDK_DIR.is_dir():
+ndk_toolchain = NDK_DIR / "build" / "cmake" / "android.toolchain.cmake"
+if not ndk_toolchain.is_file():
+    shutil.rmtree(NDK_DIR, ignore_errors=True)
     ndk_zip = download(f"https://dl.google.com/android/repository/android-ndk-{NDK_VER}-linux.zip",
                        TOOLS_DIR / f"android-ndk-{NDK_VER}-linux.zip", desc=f"Android NDK {NDK_VER}")
     layout.subtask(f"Unpacking Android NDK {NDK_VER} (1.1 GB)...")
     run_cmd(["unzip", "-q", "-o", str(ndk_zip), "-d", str(TOOLS_DIR)], desc=f"Extracting NDK {NDK_VER}...")
+    if not ndk_toolchain.is_file():
+        raise FileNotFoundError(f"NDK extraction incomplete: missing {ndk_toolchain}")
 
 if not (SDK_DIR / "cmdline-tools" / "latest" / "bin" / "sdkmanager").is_file():
     tools_zip = download("https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip",
@@ -501,8 +505,9 @@ if not (prefix / "lib" / "libSDL3.so").is_file():
             tar.extractall(TOOLS_DIR)
     sdl_bld = SDL3_SRC / "build-android"
     sdl_bld.mkdir(parents=True, exist_ok=True)
+    cmake_gen = ["-GNinja"] if shutil.which("ninja") else []
     run_cmd([
-        "cmake", "-S", str(SDL3_SRC), "-B", str(sdl_bld), "-GNinja",
+        "cmake", "-S", str(SDL3_SRC), "-B", str(sdl_bld), *cmake_gen,
         f"-DCMAKE_TOOLCHAIN_FILE={NDK_DIR}/build/cmake/android.toolchain.cmake",
         "-DANDROID_ABI=arm64-v8a",
         f"-DANDROID_PLATFORM=android-{API_LEVEL}",
@@ -523,8 +528,9 @@ if not (prefix / "lib" / "libzstd.a").is_file():
             tar.extractall(TOOLS_DIR)
     zstd_bld = zstd_src / "build" / "cmake" / "bld-android"
     zstd_bld.mkdir(parents=True, exist_ok=True)
+    cmake_gen = ["-GNinja"] if shutil.which("ninja") else []
     run_cmd([
-        "cmake", "-S", str(zstd_src / "build" / "cmake"), "-B", str(zstd_bld), "-GNinja",
+        "cmake", "-S", str(zstd_src / "build" / "cmake"), "-B", str(zstd_bld), *cmake_gen,
         f"-DCMAKE_TOOLCHAIN_FILE={NDK_DIR}/build/cmake/android.toolchain.cmake",
         "-DANDROID_ABI=arm64-v8a",
         f"-DANDROID_PLATFORM=android-{API_LEVEL}",
@@ -545,8 +551,9 @@ if not (prefix / "lib" / "libopus.a").is_file():
             tar.extractall(TOOLS_DIR)
     opus_bld = opus_src / "bld-android"
     opus_bld.mkdir(parents=True, exist_ok=True)
+    cmake_gen = ["-GNinja"] if shutil.which("ninja") else []
     run_cmd([
-        "cmake", "-S", str(opus_src), "-B", str(opus_bld), "-GNinja",
+        "cmake", "-S", str(opus_src), "-B", str(opus_bld), *cmake_gen,
         f"-DCMAKE_TOOLCHAIN_FILE={NDK_DIR}/build/cmake/android.toolchain.cmake",
         "-DANDROID_ABI=arm64-v8a",
         f"-DANDROID_PLATFORM=android-{API_LEVEL}",
