@@ -918,6 +918,9 @@ def main():
     nfiles = sum(len(v) for v in mods.values())
     print(f'build_game: {nfiles} generated files in {len(linked)} modules ({", ".join(linked)}), {jobs} jobs', flush=True)
 
+    rt_targets = [ninja_path(o) for o in objs.get('runtime', [])]
+    if rt_targets:
+        ninja_build(base, rt_targets, env)
     code, dt, peak_one, peak_all = run_measured(base + ['objects'], env)
     print(f'compile: {dt:.1f} s, peak {mib(peak_one)} per process' + (f', {mib(peak_all)} all processes' if WIN else ''))
     if code:

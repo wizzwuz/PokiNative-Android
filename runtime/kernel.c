@@ -378,7 +378,11 @@ static void ap_init(void) {
     if (g_ap >= 0) return;
     const char *e = cfg_value("TOTK_ASYNC_PREEMPT");
     g_ap = strcmp(e, "0") != 0;
+#ifdef __aarch64__
+    g_ap_int = 0;   // ARM64 keeps priority inheritance and preemption disable without PC-redirect asm stub
+#else
     g_ap_int = g_ap && strcmp(e, "2") != 0;
+#endif
     if (g_ap) {
         RtModule m[16];
         int n = rt_linked_modules(m, 16);
@@ -519,6 +523,14 @@ __asm__(".text\n"
         "    leaq 8(%rsp), %rsp\n"
         "    jmpq *-8(%rsp)\n"
         ".seh_endproc\n");
+#elif defined(__aarch64__)
+__asm__(".text\n"
+        ".globl kern_ap_stub\n"
+        ".type kern_ap_stub, %function\n"
+        ".p2align 4\n"
+        "kern_ap_stub:\n"
+        "    brk #0\n"
+        ".size kern_ap_stub, .-kern_ap_stub\n");
 #else
 // The System V version: rsi and rdi are volatile there too, and the interrupted code may keep data in the 128 bytes
 // below its stack pointer (the red zone), so the return slot and the saves go below that. Without a red zone in the

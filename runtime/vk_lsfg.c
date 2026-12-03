@@ -8,6 +8,7 @@
 #include "vk.h"
 #include "lossless_dll.h"
 #include "platform/platform.h"
+void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
