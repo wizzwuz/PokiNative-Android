@@ -512,7 +512,15 @@ static void portable_paths(RtConfig *c) {
     *cut = 0;
     c->exefs = portable_path(exe, "TOTK_EXEFS", "exefs", "main.npdm", pp_exefs, sizeof pp_exefs, c->exefs);
     c->romfs = portable_path(exe, "TOTK_ROMFS", "romfs", "romfs.bin", pp_romfs, sizeof pp_romfs, c->romfs);
+#ifdef __ANDROID__
+    // First launch on Android has no profile/ directory yet; always default to <data_dir>/profile,
+    // never the build-host rt_default_profile path (e.g. /content/PokiNative/build/profile).
+    snprintf(pp_profile, sizeof pp_profile, "%s/profile", exe);
+    plat_file_mkdir_p(pp_profile);
+    c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, pp_profile);
+#else
     c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, c->profile);
+#endif
 }
 
 #ifdef __ANDROID__
