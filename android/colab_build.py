@@ -407,8 +407,14 @@ if not keys_file or not keys_file.is_file():
 
 dlc_files = find_all_files(DLC_NSPS, [base_file.parent, *search_dirs])
 
+build_data_zip = bool(globals().get("BUILD_DATA_ZIP", True))
+
 fw_arg = None
-fw_path = find_file(FIRMWARE_PATH, search_dirs) if FIRMWARE_PATH.strip() else None
+fw_path = find_file(FIRMWARE_PATH, search_dirs) if str(FIRMWARE_PATH).strip() else None
+if not fw_path and not str(FIRMWARE_PATH).strip():
+    fw_zips = sorted(Path("/content").glob("*[fF]irmware*.[zZ][iI][pP]"))
+    if fw_zips:
+        fw_path = fw_zips[0].resolve()
 if fw_path:
     if fw_path.is_dir():
         fw_arg = fw_path
@@ -422,11 +428,20 @@ if fw_path:
         ncas = list(fw_ext.rglob("*.nca"))
         fw_arg = ncas[0].parent if ncas else fw_ext
 
+cached_fonts = (Path(REPO_DIR) / "game" / "firmware" / "shared-fonts" / "manifest.json").is_file()
+if build_data_zip and base_file.suffix.lower() != ".xci" and not fw_arg and not cached_fonts:
+    layout.finish(success=False, message="Base .nsp needs Firmware for data.zip (or set BUILD_DATA_ZIP=False)")
+    raise FileNotFoundError(
+        f"Base game {base_file.name} is an .nsp (only .xci gamecards include Switch system shared fonts). "
+        "To build PokiNative-data.zip with an .nsp base game, provide a Switch firmware .zip/folder in FIRMWARE_PATH; "
+        "or set BUILD_DATA_ZIP = False if you already have data.zip on your phone and only want PokiNative.apk."
+    )
+
 layout.log(f"Base Game     : {base_file.name} ({base_file.stat().st_size / 2**30:.2f} GB)")
 layout.log(f"Update NSP    : {update_file.name} ({update_file.stat().st_size / 2**30:.2f} GB)")
 layout.log(f"DLC NSPs      : {[f.name for f in dlc_files]}")
 layout.log(f"Keys          : {keys_file}")
-layout.log(f"Firmware      : {fw_arg if fw_arg else 'None (using XCI update partition)'}")
+layout.log(f"Firmware      : {fw_arg if fw_arg else ('Skipped (APK-only)' if not build_data_zip else 'None (using XCI update partition)')}")
 layout.subtask(f"Verified {base_file.name} + {update_file.name}")
 
 # ------------------------------------------------------------------------------
@@ -648,7 +663,9 @@ else:
     layout.log("Cached: ExeFS already extracted (skipping extract.py)")
 
 fonts_dir = repo / "game" / "firmware" / "shared-fonts"
-if not fonts_dir.is_dir() or len(list(fonts_dir.glob("*"))) < 6:
+if not build_data_zip:
+    layout.log("BUILD_DATA_ZIP=False: skipping extract_fonts.py (only needed for data.zip)")
+elif not fonts_dir.is_dir() or len(list(fonts_dir.glob("*"))) < 6:
     fonts_cmd = [py, "tools/extract_fonts.py"] + (["--firmware", str(fw_arg)] if fw_arg else [])
     run_cmd(fonts_cmd, cwd=repo, env=env, desc="Extracting shared system fonts...")
 else:
@@ -660,7 +677,9 @@ else:
     layout.log("Cached: RomFS already merged (skipping extract_romfs.py)")
 
 dlc_dir = repo / "game" / "dlc"
-if dlc_files and (not dlc_dir.is_dir() or not any(dlc_dir.iterdir())):
+if not build_data_zip:
+    layout.log("BUILD_DATA_ZIP=False: skipping extract_dlc.py (only needed for data.zip)")
+elif dlc_files and (not dlc_dir.is_dir() or not any(dlc_dir.iterdir())):
     run_cmd([py, "tools/extract_dlc.py"], cwd=repo, env=env, desc="Extracting DLC RomFS...")
 else:
     layout.log("Cached/Empty: skipping extract_dlc.py")
@@ -814,7 +833,7 @@ if xlate_id_val:
 env_text = "\n".join(env_lines) + "\n"
 
 # Package Data Zip (ZIP_STORED for fast extraction on Android)
-if globals().get("BUILD_DATA_ZIP", True):
+if build_data_zip:
     layout.subtask(f"Writing {data_zip.name} (ZIP_STORED)...")
     with zipfile.ZipFile(data_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
         def add_tree(src_dir: Path, arc_prefix: str):
@@ -871,10 +890,10 @@ if EXPORT_TO_RELEASE and GITHUB_TOKEN.strip() and GITHUB_REPO.strip():
     uploaded = _gh(up_url, "POST", apk_path.read_bytes(), ctype="application/vnd.android.application")
     layout.log(f"Release APK URL: {uploaded.get('browser_download_url', '')}")
 
-layout.finish(success=True, message=f"Built {apk_path.name} & {data_zip.name} successfully!")
-
-banner("DONE! Android Install Instructions")
-print(f"""
+if build_data_zip:
+    layout.finish(success=True, message=f"Built {apk_path.name} & {data_zip.name} successfully!")
+    banner("DONE! Android Install Instructions")
+    print(f"""
   1. APK       : {apk_path} ({apk_path.stat().st_size / 2**20:.1f} MiB)
   2. Data Pack : {data_zip} ({data_zip.stat().st_size / 2**30:.2f} GiB)
 
@@ -886,4 +905,14 @@ print(f"""
          /sdcard/Android/data/{PACKAGE_NAME}/files/
        (using ZArchiver with Shizuku, MT Manager, or `adb push`).
     4) Launch {APP_LABEL}! Tap MENU at the top-center to open Settings/Controls.
+""")
+else:
+    layout.finish(success=True, message=f"Built {apk_path.name} successfully!")
+    banner("DONE! Android APK Built")
+    print(f"""
+  1. APK : {apk_path} ({apk_path.stat().st_size / 2**20:.1f} MiB)
+
+  Install on Android:
+    1) Install {apk_path.name} over your existing install (your existing data files stay intact).
+    2) Launch {APP_LABEL}! Tap MENU at the top-center to open Settings/Controls.
 """)
