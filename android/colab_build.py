@@ -795,29 +795,32 @@ if xlate_id_val:
 env_text = "\n".join(env_lines) + "\n"
 
 # Package Data Zip (ZIP_STORED for fast extraction on Android)
-layout.subtask(f"Writing {data_zip.name} (ZIP_STORED)...")
-with zipfile.ZipFile(data_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-    def add_tree(src_dir: Path, arc_prefix: str):
-        if not src_dir.is_dir():
-            return
-        for f in sorted(src_dir.rglob("*")):
-            if f.is_file():
-                zf.write(f, f"{arc_prefix}/{f.relative_to(src_dir).as_posix()}")
+if globals().get("BUILD_DATA_ZIP", True):
+    layout.subtask(f"Writing {data_zip.name} (ZIP_STORED)...")
+    with zipfile.ZipFile(data_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        def add_tree(src_dir: Path, arc_prefix: str):
+            if not src_dir.is_dir():
+                return
+            for f in sorted(src_dir.rglob("*")):
+                if f.is_file():
+                    zf.write(f, f"{arc_prefix}/{f.relative_to(src_dir).as_posix()}")
 
-    add_tree(repo / "game" / "extracted" / "update" / "exefs", "exefs")
-    add_tree(repo / "game" / "romfs", "romfs")
-    add_tree(repo / "game" / "firmware" / "shared-fonts", "firmware/shared-fonts")
-    add_tree(repo / "game" / "dlc", "dlc")
-    add_tree(shader_cache_dir, "shader-cache")
-    if (android_out / "romfs-index.bin").is_file():
-        zf.write(android_out / "romfs-index.bin", "romfs-index.bin")
-    if (repo / "game" / "ui_patch.txt").is_file():
-        zf.write(repo / "game" / "ui_patch.txt", "ui_patch.txt")
-    if lossless_file and lossless_file.is_file():
-        layout.log(f"Bundling Lossless.dll: {lossless_file}")
-        zf.write(lossless_file, "Lossless.dll")
-    zf.writestr("karpur.ini", ini_text)
-    zf.writestr("env.txt", env_text)
+        add_tree(repo / "game" / "extracted" / "update" / "exefs", "exefs")
+        add_tree(repo / "game" / "romfs", "romfs")
+        add_tree(repo / "game" / "firmware" / "shared-fonts", "firmware/shared-fonts")
+        add_tree(repo / "game" / "dlc", "dlc")
+        add_tree(shader_cache_dir, "shader-cache")
+        if (android_out / "romfs-index.bin").is_file():
+            zf.write(android_out / "romfs-index.bin", "romfs-index.bin")
+        if (repo / "game" / "ui_patch.txt").is_file():
+            zf.write(repo / "game" / "ui_patch.txt", "ui_patch.txt")
+        if lossless_file and lossless_file.is_file():
+            layout.log(f"Bundling Lossless.dll: {lossless_file}")
+            zf.write(lossless_file, "Lossless.dll")
+        zf.writestr("karpur.ini", ini_text)
+        zf.writestr("env.txt", env_text)
+else:
+    layout.log("BUILD_DATA_ZIP=False: skipping PokiNative-data.zip")
 
 if EXPORT_TO_RELEASE and GITHUB_TOKEN.strip() and GITHUB_REPO.strip():
     layout.subtask("Uploading APK to GitHub Release...")
