@@ -714,7 +714,7 @@ run_cmd([
 extra_sos = []
 shader_cache_dir = android_out / "shader-cache"
 xlate_id_val = ""
-if PREBUILD_SHADERS:
+if PREBUILD_SHADERS and build_data_zip:
     xlate_host = repo / "build" / "xlate" / "totk_xlate"
     xlate_id_file = repo / "build" / "xlate" / "totk_xlate.id"
     if not xlate_host.is_file() or not xlate_id_file.is_file():
@@ -737,15 +737,16 @@ if PREBUILD_SHADERS:
             sh_cmd.append("--softfloat64")
         run_cmd(sh_cmd, cwd=repo, env=env, desc="Translating Switch BNSH shaders to Vulkan SPIR-V...")
         (shader_cache_dir / ".softfloat64").write_text(sf64_flag, encoding="ascii")
-    try:
-        android_xlate_dir = repo / "build" / "xlate-android"
-        if not (android_xlate_dir / "libtotk_xlate.so").is_file():
-            run_cmd([py, "tools/build_xlate.py", "--android-ndk", str(NDK_DIR), "--android-api", str(API_LEVEL),
-                     "--out", str(android_xlate_dir)], cwd=repo, env=env, desc="Building on-device libtotk_xlate.so...")
-        if (android_xlate_dir / "libtotk_xlate.so").is_file():
-            extra_sos.append(android_xlate_dir / "libtotk_xlate.so")
-    except Exception as exc:
-        layout.log(f"note: on-device libtotk_xlate.so skipped ({exc}); using pre-translated shader-cache.pack")
+elif not build_data_zip:
+    layout.log("BUILD_DATA_ZIP=False: skipping host shader prebuild (on-device translator bundled in APK)")
+
+android_xlate_dir = repo / "build" / "xlate-android"
+if not (android_xlate_dir / "libtotk_xlate.so").is_file():
+    run_cmd([py, "tools/build_xlate.py", "--android-ndk", str(NDK_DIR), "--android-api", str(API_LEVEL),
+             "--out", str(android_xlate_dir)], cwd=repo, env=env, desc="Building on-device libtotk_xlate.so...")
+extra_sos.append(android_xlate_dir / "libtotk_xlate.so")
+if not xlate_id_val and (android_xlate_dir / "totk_xlate.id").is_file():
+    xlate_id_val = (android_xlate_dir / "totk_xlate.id").read_text(encoding="ascii").strip()
 
 # ------------------------------------------------------------------------------
 # 6/6 Packaging APK & Data Pack
