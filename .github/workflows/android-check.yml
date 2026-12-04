@@ -190,4 +190,24 @@ jobs:
           ], env=env, check=True)
 
           subprocess.run(["/tmp/poki_tools/android-sdk/build-tools/35.0.0/apksigner", "verify", "build/PokiNative-ci.apk"], check=True)
+
+          # Verify libmain.so has zero internal or C++-mangled unresolved symbols
+          nm = "/tmp/poki_tools/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          sdl_def = set(subprocess.check_output([nm, "-D", "--defined-only", "-j", "/tmp/poki_tools/deps-android/lib/libSDL3.so"], text=True).splitlines())
+          undef = [s.split("@")[0] for s in subprocess.check_output([nm, "-D", "--undefined-only", "-j", "build/android/libmain.so"], text=True).splitlines() if s]
+          bad = [s for s in undef if s.startswith("_Z") or ("lsfg" in s.lower()) or ("android_" in s and s not in sdl_def and not s.startswith("android_set_abort"))]
+          # Also check against NDK sysroot libs (libc, libm, libdl, liblog, libandroid, libvulkan)
+          syslib = "/tmp/poki_tools/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/29"
+          allowed = set(sdl_def) | {"__cxa_atexit", "__cxa_finalize", "__register_atfork", "__stack_chk_fail", "__stack_chk_guard", "__errno", "__assert2", "__android_log_print", "__android_log_vprint", "__sF"}
+          for so in ("libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libvulkan.so"):
+              allowed |= set(subprocess.check_output([nm, "-D", "--defined-only", "-j", f"{syslib}/{so}"], text=True).splitlines())
+          missing = [s for s in undef if s not in allowed]
+          print("Unresolved non-sysroot/SDL3 symbols:", missing)
+          assert not missing, f"dlopen would fail on unresolved symbols: {missing}"
+          defined = set(subprocess.check_output([nm, "-D", "--defined-only", "-j", "build/android/libmain.so"], text=True).splitlines())
+          for req in ("SDL_main", "Java_org_pokinative_bridge_PokiBridge_validLossless",
+                      "Java_org_pokinative_bridge_PokiBridge_losslessImported",
+                      "Java_org_pokinative_bridge_PokiBridge_driverImported", "vk_lsfg_available"):
+              assert req in defined, f"Missing exported symbol in libmain.so: {req}"
+          print("All required dynamic exports and unresolved symbols verified cleanly!")
           PY
