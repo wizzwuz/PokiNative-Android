@@ -839,14 +839,18 @@ int plat_file_write_atomic(const char *path, const void *data, size_t n) {
     int len = snprintf(tmp, sizeof tmp, "%s.%u.%u.tmp", path, plat_process_id(), plat_thread_id());
     if (len < 0 || len >= (int)sizeof tmp) return 0;
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return 0;
-    int ok = write_all(fd, data, n) && fsync(fd) == 0;
+    if (fd < 0) return plat_file_write(path, data, n);
+    int ok = write_all(fd, data, n);
+    if (ok && fsync(fd) != 0 && errno != EINVAL && errno != ENOTSUP && errno != EROFS) ok = 0;
     ok = close(fd) == 0 && ok;
     if (ok && !rename(tmp, path)) {
         sync_dir_of(path);
         return 1;
     }
+    int err = errno;
     unlink(tmp);
+    if (ok && plat_file_write(path, data, n)) return 1;
+    errno = err;
     return 0;
 }
 

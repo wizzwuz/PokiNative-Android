@@ -14,6 +14,7 @@
 //   TOTK_SHARED_FONTS=<dir>            nn::pl shared fonts (tools/extract_fonts.py output), default
 //                                      <romfs>/../firmware/shared-fonts
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -439,7 +440,9 @@ static void load_uid(void) {
     if (size <= 0) {
         do need(plat_random(&local, sizeof local), "account: random uid");
         while (!local.lo && !local.hi);
-        need(plat_file_write_atomic(path, &local, sizeof local), "account: persist the local account identity");
+        int ok = plat_file_write_atomic(path, &local, sizeof local);
+        if (!ok) rt_log("account: write %s failed (errno=%d: %s)", path, errno, strerror(errno));
+        need(ok, "account: persist the local account identity");
         rt_log("account: new local account in %s", path);
     } else {
         uint64_t got = 0;

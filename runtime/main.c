@@ -513,11 +513,33 @@ static void portable_paths(RtConfig *c) {
     c->exefs = portable_path(exe, "TOTK_EXEFS", "exefs", "main.npdm", pp_exefs, sizeof pp_exefs, c->exefs);
     c->romfs = portable_path(exe, "TOTK_ROMFS", "romfs", "romfs.bin", pp_romfs, sizeof pp_romfs, c->romfs);
 #ifdef __ANDROID__
-    // First launch on Android has no profile/ directory yet; always default to <data_dir>/profile,
+    // First launch on Android has no profile/ directory yet; default to <data_dir>/profile,
     // never the build-host rt_default_profile path (e.g. /content/PokiNative/build/profile).
+    // Verify the external profile directory is actually writable by the app (it may be read-only
+    // if created via Shizuku/root), falling back to app-private internal storage if needed.
     snprintf(pp_profile, sizeof pp_profile, "%s/profile", exe);
     plat_file_mkdir_p(pp_profile);
-    c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, pp_profile);
+    char probe[PLAT_PATH_MAX * 2 + 32];
+    int rw_ok = 0;
+    if (snprintf(probe, sizeof probe, "%s/.rw_probe.%u", pp_profile, plat_process_id()) < (int)sizeof probe) {
+        rw_ok = plat_file_write_atomic(probe, "1", 1);
+        if (rw_ok) plat_file_delete(probe);
+    }
+    if (rw_ok) {
+        c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, pp_profile);
+    } else {
+        const char *e = cfg_get("TOTK_PROFILE_DIR");
+        const char *intl = SDL_GetAndroidInternalStoragePath();
+        if (e && *e) {
+            c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, pp_profile);
+        } else if (intl && *intl) {
+            snprintf(pp_profile, sizeof pp_profile, "%s/profile", intl);
+            plat_file_mkdir_p(pp_profile);
+            c->profile = pp_profile;
+        } else {
+            c->profile = pp_profile;
+        }
+    }
 #else
     c->profile = portable_path(exe, "TOTK_PROFILE_DIR", "profile", NULL, pp_profile, sizeof pp_profile, c->profile);
 #endif
