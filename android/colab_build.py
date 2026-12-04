@@ -309,6 +309,7 @@ def download(url: str, dst: Path, desc: str = "") -> Path:
 
 
 def find_file(spec: str, search_dirs, exts=()):
+    spec = (spec or "").strip()
     if spec:
         p = Path(spec).expanduser()
         if p.exists():
@@ -322,6 +323,7 @@ def find_file(spec: str, search_dirs, exts=()):
             for f in d.rglob(Path(spec).name):
                 if f.is_file():
                     return f.resolve()
+        return None
     if exts:
         for d in search_dirs:
             if not d.exists():
@@ -368,17 +370,34 @@ if not base_file or not base_file.is_file():
 
 layout.subtask("Searching for Update 4.0.0 NSP...")
 update_file = find_file(UPDATE_NSP, search_dirs)
-if not update_file:
+if not update_file and not (UPDATE_NSP or "").strip():
+    base_sz = base_file.stat().st_size
     nsps = sorted(
-        (f for f in Path("/content").rglob("*.[nN][sS][pP]") if f.resolve() != base_file and "dlc" not in f.name.lower()),
+        (
+            f for f in Path("/content").rglob("*.[nN][sS][pP]")
+            if f.is_file()
+            and f.resolve() != base_file.resolve()
+            and not (f.name == base_file.name and f.stat().st_size == base_sz)
+            and "dlc" not in f.name.lower()
+        ),
         key=lambda x: x.stat().st_size,
         reverse=True,
     )
     if nsps:
         update_file = nsps[0].resolve()
 if not update_file or not update_file.is_file():
+    avail = [f"{f} ({f.stat().st_size / 2**30:.2f} GiB)" for f in sorted(Path("/content").glob("*.[nNxX][sScC][pPiI]"))][:10]
     layout.finish(success=False, message="Update 4.0.0 NSP not found!")
-    raise FileNotFoundError(f"Update 4.0.0 NSP not found. Check UPDATE_NSP={UPDATE_NSP!r}")
+    raise FileNotFoundError(
+        f"Update 4.0.0 NSP not found. Check UPDATE_NSP={UPDATE_NSP!r}. Files in /content: {avail or 'none'}"
+    )
+if update_file.resolve() == base_file.resolve() or (
+    update_file.name == base_file.name and update_file.stat().st_size == base_file.stat().st_size
+):
+    layout.finish(success=False, message="UPDATE_NSP points to Base Game!")
+    raise FileNotFoundError(
+        f"UPDATE_NSP ({update_file}) is the same file as BASE_GAME ({base_file}). Point UPDATE_NSP to your Update 4.0.0 NSP."
+    )
 
 layout.subtask("Searching for prod.keys...")
 keys_file = find_file(KEYS_FILE, search_dirs, exts=(".keys",))
