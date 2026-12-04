@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __ANDROID__
+#include <SDL3/SDL.h>
 #include <dlfcn.h>
 #endif
 
@@ -120,6 +121,7 @@ static struct {                                            // translations in fl
 
 #define PATH_CAP 1024                                  // bytes of a UTF-8 path
 static char cache_dir[PATH_CAP];
+static char pack_dir[PATH_CAP];
 static char xlate_exe[PATH_CAP];
 static uint8_t xlate_id[32];                               // translator identity (see the keys at the top)
 static int host_f64 = 1, host_set;                         // gfx_shader_set_host
@@ -154,11 +156,15 @@ static int pack_read_at(uint64_t offset, void *out, uint32_t n) {
     return plat_file_pread(pack_file, out, n, offset) == (int64_t)n;
 }
 
-// Opens <cache>/shader-cache.pack and reads its index (init_paths). Nothing happens when there is none.
+// Opens <cache>/shader-cache.pack (or <pack_dir>/shader-cache.pack) and reads its index. Nothing happens when none.
 static void pack_open(void) {
     char p[PATH_CAP + 32];
     snprintf(p, sizeof p, "%s/shader-cache.pack", cache_dir);
     PlatFile *h = plat_file_open(p);
+    if (!h && pack_dir[0] && strcmp(pack_dir, cache_dir)) {
+        snprintf(p, sizeof p, "%s/shader-cache.pack", pack_dir);
+        h = plat_file_open(p);
+    }
     if (!h) return;
     PlatFileId id;
     uint8_t head[16];
@@ -323,6 +329,23 @@ static void init_paths(void *param) {
 #endif
     if (cache_cfg && *cache_cfg && strlen(cache_cfg) < sizeof cache_dir) strcpy(cache_dir, cache_cfg);
     else if (exe_dir[0]) snprintf(cache_dir, sizeof cache_dir, "%s/shader-cache", exe_dir);
+#ifdef __ANDROID__
+    if (exe_dir[0]) snprintf(pack_dir, sizeof pack_dir, "%s/shader-cache", exe_dir);
+    if (cache_dir[0]) {
+        mkdir_p(cache_dir);
+        char probe[PATH_CAP + 48];
+        snprintf(probe, sizeof probe, "%s/.rw_probe.%u", cache_dir, plat_process_id());
+        int rw_ok = plat_file_write(probe, "1", 1);
+        if (rw_ok) plat_file_delete(probe);
+        if (!rw_ok) {
+            const char *intl = SDL_GetAndroidInternalStoragePath();
+            if (intl && *intl) {
+                snprintf(cache_dir, sizeof cache_dir, "%s/shader-cache", intl);
+                mkdir_p(cache_dir);
+            }
+        }
+    }
+#endif
     xlate_identity();
     if (cache_dir[0]) pack_open();
     use_preload_start();
