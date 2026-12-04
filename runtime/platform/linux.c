@@ -1069,10 +1069,24 @@ static void fault_handler(int sig, siginfo_t *si, void *uc) {
         return;
     if (sig == SIGSEGV && fault_hook && is_write && fault_hook((uint64_t)(uintptr_t)si->si_addr)) return;
     Dl_info at, self;
-    if (crash_fn && dladdr((void *)rip, &at) && dladdr((void *)plat_crash_hook, &self) && at.dli_fbase == self.dli_fbase) {
-        PlatCrash c = {sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
-                       : sig == SIGILL ? "illegal instruction" : "arithmetic exception",
-                       (uint32_t)sig, rip, rip - (uintptr_t)self.dli_fbase, -1, 0};
+    if (crash_fn) {
+        const char *kind = sig == SIGSEGV ? "access violation" : sig == SIGBUS ? "bus error"
+                         : sig == SIGILL ? "illegal instruction" : sig == SIGABRT ? "abort" : "arithmetic exception";
+        int has_at = dladdr((void *)rip, &at) != 0;
+        int in_self = has_at && dladdr((void *)plat_crash_hook, &self) && at.dli_fbase == self.dli_fbase;
+        char what[384];
+        if (!in_self) {
+            const char *mod = has_at && at.dli_fname ? strrchr(at.dli_fname, '/') : NULL;
+            mod = mod ? mod + 1 : (has_at && at.dli_fname ? at.dli_fname : "unknown");
+            const char *sym = (has_at && at.dli_sname) ? at.dli_sname : "?";
+            char extra[192] = "";
+            if (plat_fault_extra) plat_fault_extra(extra, sizeof extra);
+            snprintf(what, sizeof what, "%s in %s (%s)%s%s", kind, mod, sym, extra[0] ? " | " : "", extra);
+        } else {
+            snprintf(what, sizeof what, "%s", kind);
+        }
+        uint64_t off = has_at ? (uint64_t)(rip - (uintptr_t)at.dli_fbase) : 0;
+        PlatCrash c = {what, (uint32_t)sig, rip, off, -1, 0};
         if (sig == SIGSEGV || sig == SIGBUS)
             c.access = is_exec ? 8 : is_write ? 1 : 0, c.addr = (uint64_t)(uintptr_t)si->si_addr;
         crash_fn(&c);
@@ -1091,6 +1105,7 @@ static void fault_install(void) {
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
 }
 
 // KarPur write watch: not implemented on Linux (the Windows build is the one that runs the game).
