@@ -165,18 +165,15 @@ jobs:
               "--out", "build/android",
           ], env=env, check=True)
 
-          extra = []
-          try:
-              subprocess.run([
-                  "python3", "tools/build_xlate.py",
-                  "--android-ndk", "/tmp/poki_tools/android-ndk-r27c",
-                  "--android-api", "29",
-                  "--out", "build/xlate-android",
-              ], env=env, check=True)
-              if Path("build/xlate-android/libtotk_xlate.so").is_file():
-                  extra = ["--extra-so", "build/xlate-android/libtotk_xlate.so"]
-          except Exception as e:
-              print("xlate-android skipped:", e)
+          subprocess.run([
+              "python3", "tools/build_xlate.py",
+              "--android-ndk", "/tmp/poki_tools/android-ndk-r27c",
+              "--android-api", "29",
+              "--out", "build/xlate-android",
+          ], env=env, check=True)
+          xlate_so = Path("build/xlate-android/libtotk_xlate.so")
+          assert xlate_so.is_file(), "libtotk_xlate.so missing after build_xlate.py"
+          extra = ["--extra-so", str(xlate_so)]
 
           subprocess.run([
               "python3", "tools/make_android_apk.py",

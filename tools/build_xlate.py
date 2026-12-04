@@ -183,9 +183,16 @@ def main() -> None:
         if not prebuilt:
             sys.exit(f"android NDK prebuilt toolchain not found under {ndk}")
         cc = prebuilt / "bin" / f"aarch64-linux-android{a.android_api}-clang"
+        objcopy = prebuilt / "bin" / "llvm-objcopy"
         env["PATH"] = str(prebuilt / "bin") + os.pathsep + env.get("PATH", "")
-        cmd += [f"-p:CppCompilerAndLinker={cc}", "-p:LinkerFlavor=lld", f"-p:SysRoot={prebuilt / 'sysroot'}",
-                "-p:StripSymbols=true"]
+        cmd += [
+            "-p:PublishAotUsingRuntimePack=true",
+            f"-p:CppCompilerAndLinker={cc}",
+            "-p:LinkerFlavor=lld",
+            f"-p:SysRoot={prebuilt / 'sysroot'}",
+            f"-p:ObjCopyName={objcopy}",
+            "-p:StripSymbols=false",
+        ]
     elif a.llvm:
         env["PATH"] = str(a.llvm.resolve() / "bin") + os.pathsep + env["PATH"]
         cmd += ["-p:CppCompilerAndLinker=clang", "-p:LinkerFlavor=lld"]
