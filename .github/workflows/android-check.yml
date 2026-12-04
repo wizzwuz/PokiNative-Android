@@ -210,3 +210,10 @@ jobs:
               assert req in defined, f"Missing exported symbol in libmain.so: {req}"
           print("All required dynamic exports and unresolved symbols verified cleanly!")
           PY
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PokiNative-ci-apk
+          path: build/PokiNative-ci.apk
+          if-no-files-found: error
